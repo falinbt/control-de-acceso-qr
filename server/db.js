@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
 import { createClient } from '@libsql/client';
+import { getAppPassword } from './auth.js';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const APP_TIMEZONE = process.env.APP_TIMEZONE || 'Europe/Madrid';
@@ -27,36 +28,154 @@ export function getDb() {
   return clientInstance;
 }
 
+export function slugifyEventName(text) {
+  const base = String(text || '')
+    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  return base || `evento-${crypto.randomBytes(3).toString('hex')}`;
+}
+
 export async function ensureSchema() {
   if (!schemaInitPromise) {
     schemaInitPromise = (async () => {
       const db = getDb();
-      await db.batch(
-        [
-          `CREATE TABLE IF NOT EXISTS attendees (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            nombre TEXT NOT NULL DEFAULT '',
-            apellidos TEXT NOT NULL DEFAULT '',
-            email TEXT NOT NULL DEFAULT '',
-            tipo_entrada TEXT NOT NULL DEFAULT '',
-            codigo_unico TEXT NOT NULL UNIQUE,
-            ha_entrado TEXT NOT NULL DEFAULT 'NO',
-            hora_entrada TEXT NOT NULL DEFAULT '',
-            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-          )`,
-          `CREATE INDEX IF NOT EXISTS idx_attendees_codigo_upper
-            ON attendees (UPPER(codigo_unico))`,
-          `CREATE TABLE IF NOT EXISTS event_settings (
-            id INTEGER PRIMARY KEY CHECK (id = 1),
-            titulo TEXT NOT NULL DEFAULT '',
-            fecha TEXT NOT NULL DEFAULT '',
-            ubicacion TEXT NOT NULL DEFAULT ''
-          )`,
-          `INSERT OR IGNORE INTO event_settings (id, titulo, fecha, ubicacion)
-            VALUES (1, '', '', '')`,
-        ],
-        'write'
+
+      // 1. Tabla principal de eventos
+      await db.execute(`
+        CREATE TABLE IF NOT EXISTS events (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          slug TEXT NOT NULL UNIQUE,
+          titulo TEXT NOT NULL,
+          fecha TEXT NOT NULL DEFAULT '',
+          ubicacion TEXT NOT NULL DEFAULT '',
+          access_password TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+
+      // Asegurar columna access_password en bases existentes
+      const eventColsRes = await db.execute(`PRAGMA table_info(events)`);
+      const hasAccessPassword = eventColsRes.rows.some(
+        (r) => String(r.name) === 'access_password'
       );
+      if (!hasAccessPassword) {
+        await db.execute(
+          `ALTER TABLE events ADD COLUMN access_password TEXT NOT NULL DEFAULT ''`
+        );
+      }
+
+      // 2. Comprobar si attendees existe y si ya tiene event_id
+      const tableCheck = await db.execute(
+        `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'attendees'`
+      );
+
+      if (tableCheck.rows.length === 0) {
+        await db.batch(
+          [
+            `CREATE TABLE IF NOT EXISTS attendees (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              event_id INTEGER NOT NULL,
+              nombre TEXT NOT NULL DEFAULT '',
+              apellidos TEXT NOT NULL DEFAULT '',
+              email TEXT NOT NULL DEFAULT '',
+              tipo_entrada TEXT NOT NULL DEFAULT '',
+              codigo_unico TEXT NOT NULL,
+              ha_entrado TEXT NOT NULL DEFAULT 'NO',
+              hora_entrada TEXT NOT NULL DEFAULT '',
+              created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              UNIQUE(event_id, codigo_unico)
+            )`,
+            `CREATE INDEX IF NOT EXISTS idx_attendees_event_id ON attendees (event_id)`,
+            `CREATE INDEX IF NOT EXISTS idx_attendees_event_code ON attendees (event_id, UPPER(codigo_unico))`,
+          ],
+          'write'
+        );
+      } else {
+        const colsRes = await db.execute(`PRAGMA table_info(attendees)`);
+        const hasEventId = colsRes.rows.some((r) => String(r.name) === 'event_id');
+
+        if (!hasEventId) {
+          // Migración automática sin pérdida de datos desde el esquema de evento único
+          const existingCountRes = await db.execute(`SELECT COUNT(*) AS cnt FROM attendees`);
+          const existingCount = Number(existingCountRes.rows[0]?.cnt || 0);
+
+          let legacySettings = { titulo: '', fecha: '', ubicacion: '' };
+          const settingsTableCheck = await db.execute(
+            `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'event_settings'`
+          );
+          if (settingsTableCheck.rows.length > 0) {
+            const sRes = await db.execute(
+              `SELECT titulo, fecha, ubicacion FROM event_settings WHERE id = 1`
+            );
+            if (sRes.rows[0]) {
+              legacySettings = {
+                titulo: String(sRes.rows[0].titulo ?? '').trim(),
+                fecha: String(sRes.rows[0].fecha ?? '').trim(),
+                ubicacion: String(sRes.rows[0].ubicacion ?? '').trim(),
+              };
+            }
+          }
+
+          let defaultEventId = null;
+          if (existingCount > 0 || legacySettings.titulo) {
+            const titulo = legacySettings.titulo || 'Evento Principal';
+            const slug = slugifyEventName(titulo);
+            const evInsert = await db.execute({
+              sql: `INSERT OR IGNORE INTO events (slug, titulo, fecha, ubicacion) VALUES (?, ?, ?, ?)`,
+              args: [slug, titulo, legacySettings.fecha, legacySettings.ubicacion],
+            });
+            if (evInsert.lastInsertRowid) {
+              defaultEventId = Number(evInsert.lastInsertRowid);
+            } else {
+              const evFound = await db.execute({
+                sql: `SELECT id FROM events WHERE slug = ?`,
+                args: [slug],
+              });
+              defaultEventId = Number(evFound.rows[0]?.id || 1);
+            }
+          }
+
+          await db.execute(`
+            CREATE TABLE IF NOT EXISTS attendees_v2 (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              event_id INTEGER NOT NULL,
+              nombre TEXT NOT NULL DEFAULT '',
+              apellidos TEXT NOT NULL DEFAULT '',
+              email TEXT NOT NULL DEFAULT '',
+              tipo_entrada TEXT NOT NULL DEFAULT '',
+              codigo_unico TEXT NOT NULL,
+              ha_entrado TEXT NOT NULL DEFAULT 'NO',
+              hora_entrada TEXT NOT NULL DEFAULT '',
+              created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              UNIQUE(event_id, codigo_unico)
+            )
+          `);
+
+          if (existingCount > 0 && defaultEventId !== null) {
+            await db.execute({
+              sql: `INSERT INTO attendees_v2 (id, event_id, nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada, created_at)
+                    SELECT id, ?, nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada, created_at
+                    FROM attendees`,
+              args: [defaultEventId],
+            });
+          }
+
+          await db.batch(
+            [
+              `DROP TABLE attendees`,
+              `ALTER TABLE attendees_v2 RENAME TO attendees`,
+              `CREATE INDEX IF NOT EXISTS idx_attendees_event_id ON attendees (event_id)`,
+              `CREATE INDEX IF NOT EXISTS idx_attendees_event_code ON attendees (event_id, UPPER(codigo_unico))`,
+            ],
+            'write'
+          );
+        }
+      }
     })().catch((err) => {
       schemaInitPromise = null;
       throw err;
@@ -65,10 +184,34 @@ export async function ensureSchema() {
   await schemaInitPromise;
 }
 
+function mapEventRow(row, includePassword = false) {
+  if (!row) return null;
+  const accessPassword = String(row.access_password ?? '');
+  const base = {
+    id: Number(row.id),
+    slug: String(row.slug ?? ''),
+    titulo: String(row.titulo ?? ''),
+    fecha: String(row.fecha ?? ''),
+    ubicacion: String(row.ubicacion ?? ''),
+    created_at: String(row.created_at ?? ''),
+    has_password: Boolean(accessPassword),
+    stats: {
+      total: Number(row.total ?? 0),
+      entered: Number(row.entered ?? 0),
+      pending: Number(row.pending ?? 0),
+    },
+  };
+  if (includePassword) {
+    base.access_password = accessPassword;
+  }
+  return base;
+}
+
 function mapAttendeeRow(row) {
   if (!row) return null;
   return {
     id: Number(row.id),
+    event_id: Number(row.event_id),
     nombre: String(row.nombre ?? ''),
     apellidos: String(row.apellidos ?? ''),
     email: String(row.email ?? ''),
@@ -123,16 +266,206 @@ export function normalizeHaEntrado(value) {
   return 'NO';
 }
 
-export async function getStats() {
+// --- EVENTOS ---
+
+export async function listEvents(includePassword = false) {
   await ensureSchema();
   const db = getDb();
-  const result = await db.execute(
-    `SELECT
+  const res = await db.execute(`
+    SELECT
+      e.id,
+      e.slug,
+      e.titulo,
+      e.fecha,
+      e.ubicacion,
+      e.access_password,
+      e.created_at,
+      COUNT(a.id) AS total,
+      COALESCE(SUM(CASE WHEN a.ha_entrado = 'SÍ' THEN 1 ELSE 0 END), 0) AS entered,
+      COALESCE(SUM(CASE WHEN a.id IS NOT NULL AND a.ha_entrado != 'SÍ' THEN 1 ELSE 0 END), 0) AS pending
+    FROM events e
+    LEFT JOIN attendees a ON a.event_id = e.id
+    GROUP BY e.id
+    ORDER BY e.id DESC
+  `);
+  return res.rows.map((r) => mapEventRow(r, includePassword));
+}
+
+export async function getEventBySlug(slug, includePassword = false) {
+  await ensureSchema();
+  const db = getDb();
+  const cleanSlug = String(slug || '').trim().toLowerCase();
+  if (!cleanSlug) return null;
+
+  const res = await db.execute({
+    sql: `
+      SELECT
+        e.id,
+        e.slug,
+        e.titulo,
+        e.fecha,
+        e.ubicacion,
+        e.access_password,
+        e.created_at,
+        COUNT(a.id) AS total,
+        COALESCE(SUM(CASE WHEN a.ha_entrado = 'SÍ' THEN 1 ELSE 0 END), 0) AS entered,
+        COALESCE(SUM(CASE WHEN a.id IS NOT NULL AND a.ha_entrado != 'SÍ' THEN 1 ELSE 0 END), 0) AS pending
+      FROM events e
+      LEFT JOIN attendees a ON a.event_id = e.id
+      WHERE e.slug = ?
+      GROUP BY e.id
+    `,
+    args: [cleanSlug],
+  });
+
+  return mapEventRow(res.rows[0], includePassword);
+}
+
+export async function findEventByAccessPassword(rawPassword) {
+  await ensureSchema();
+  const db = getDb();
+  const candidate = String(rawPassword ?? '').trim();
+  if (!candidate) return null;
+
+  const res = await db.execute({
+    sql: `SELECT id, slug, titulo, fecha, ubicacion, access_password, created_at
+          FROM events
+          WHERE access_password != '' AND access_password = ?
+          LIMIT 1`,
+    args: [candidate],
+  });
+
+  return mapEventRow(res.rows[0], false);
+}
+
+export async function createEvent({
+  titulo = '',
+  fecha = '',
+  ubicacion = '',
+  access_password = '',
+}) {
+  await ensureSchema();
+  const db = getDb();
+
+  const cleanTitulo = String(titulo).trim();
+  const cleanFecha = String(fecha).trim();
+  const cleanUbicacion = String(ubicacion).trim();
+  const cleanPassword = String(access_password ?? '').trim();
+
+  if (!cleanTitulo) {
+    throw new Error('El nombre del evento es obligatorio.');
+  }
+
+  if (cleanPassword) {
+    if (cleanPassword === getAppPassword()) {
+      throw new Error(
+        'La contraseña del evento no puede ser igual a la contraseña general de administrador.'
+      );
+    }
+    const existingWithPass = await db.execute({
+      sql: `SELECT titulo FROM events WHERE access_password = ? LIMIT 1`,
+      args: [cleanPassword],
+    });
+    if (existingWithPass.rows.length > 0) {
+      throw new Error(
+        `Ya existe otro evento ("${existingWithPass.rows[0].titulo}") con esa misma contraseña. Usa una clave única para cada evento.`
+      );
+    }
+  }
+
+  const baseSlug = slugifyEventName(cleanTitulo);
+  let candidateSlug = baseSlug;
+
+  for (let suffix = 2; suffix < 200; suffix++) {
+    const exists = await db.execute({
+      sql: `SELECT id FROM events WHERE slug = ?`,
+      args: [candidateSlug],
+    });
+    if (exists.rows.length === 0) break;
+    candidateSlug = `${baseSlug}-${suffix}`;
+  }
+
+  await db.execute({
+    sql: `INSERT INTO events (slug, titulo, fecha, ubicacion, access_password) VALUES (?, ?, ?, ?, ?)`,
+    args: [candidateSlug, cleanTitulo, cleanFecha, cleanUbicacion, cleanPassword],
+  });
+
+  return getEventBySlug(candidateSlug, true);
+}
+
+export async function updateEventBySlug(
+  slug,
+  { titulo = '', fecha = '', ubicacion = '', access_password }
+) {
+  await ensureSchema();
+  const db = getDb();
+  const existing = await getEventBySlug(slug, true);
+  if (!existing) return null;
+
+  const nextTitulo = String(titulo).trim() || existing.titulo;
+  const nextFecha = String(fecha).trim();
+  const nextUbicacion = String(ubicacion).trim();
+  let nextPassword = existing.access_password || '';
+
+  if (access_password !== undefined) {
+    nextPassword = String(access_password).trim();
+    if (nextPassword) {
+      if (nextPassword === getAppPassword()) {
+        throw new Error(
+          'La contraseña del evento no puede ser igual a la contraseña general de administrador.'
+        );
+      }
+      const dup = await db.execute({
+        sql: `SELECT titulo FROM events WHERE access_password = ? AND id != ? LIMIT 1`,
+        args: [nextPassword, existing.id],
+      });
+      if (dup.rows.length > 0) {
+        throw new Error(
+          `Ya existe otro evento ("${dup.rows[0].titulo}") con esa contraseña.`
+        );
+      }
+    }
+  }
+
+  await db.execute({
+    sql: `UPDATE events SET titulo = ?, fecha = ?, ubicacion = ?, access_password = ? WHERE id = ?`,
+    args: [nextTitulo, nextFecha, nextUbicacion, nextPassword, existing.id],
+  });
+
+  return getEventBySlug(existing.slug, true);
+}
+
+export async function deleteEventBySlug(slug) {
+  await ensureSchema();
+  const db = getDb();
+  const existing = await getEventBySlug(slug);
+  if (!existing) return false;
+
+  await db.batch(
+    [
+      { sql: `DELETE FROM attendees WHERE event_id = ?`, args: [existing.id] },
+      { sql: `DELETE FROM events WHERE id = ?`, args: [existing.id] },
+    ],
+    'write'
+  );
+
+  return true;
+}
+
+// --- ASISTENTES POR EVENTO ---
+
+export async function getStats(eventId) {
+  await ensureSchema();
+  const db = getDb();
+  const result = await db.execute({
+    sql: `SELECT
       COUNT(*) AS total,
       COALESCE(SUM(CASE WHEN ha_entrado = 'SÍ' THEN 1 ELSE 0 END), 0) AS entered,
       COALESCE(SUM(CASE WHEN ha_entrado != 'SÍ' THEN 1 ELSE 0 END), 0) AS pending
-    FROM attendees`
-  );
+    FROM attendees
+    WHERE event_id = ?`,
+    args: [Number(eventId)],
+  });
   const row = result.rows[0];
   return {
     total: Number(row?.total || 0),
@@ -141,23 +474,25 @@ export async function getStats() {
   };
 }
 
-export async function getAllAttendees() {
+export async function getAllAttendees(eventId) {
   await ensureSchema();
   const db = getDb();
-  const result = await db.execute(
-    `SELECT id, nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada
-     FROM attendees
-     ORDER BY id ASC`
-  );
+  const result = await db.execute({
+    sql: `SELECT id, event_id, nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada
+          FROM attendees
+          WHERE event_id = ?
+          ORDER BY id ASC`,
+    args: [Number(eventId)],
+  });
   return result.rows.map(mapAttendeeRow);
 }
 
-export async function listAttendees({ search = '', status = 'all' } = {}) {
+export async function listAttendees(eventId, { search = '', status = 'all' } = {}) {
   await ensureSchema();
   const db = getDb();
 
-  const conditions = [];
-  const args = [];
+  const conditions = ['event_id = ?'];
+  const args = [Number(eventId)];
 
   if (status === 'entered') {
     conditions.push(`ha_entrado = 'SÍ'`);
@@ -174,17 +509,17 @@ export async function listAttendees({ search = '', status = 'all' } = {}) {
     args.push(like, like, like, like, like, like);
   }
 
-  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const whereClause = `WHERE ${conditions.join(' AND ')}`;
 
   const [listResult, stats] = await Promise.all([
     db.execute({
-      sql: `SELECT id, nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada
+      sql: `SELECT id, event_id, nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada
             FROM attendees
             ${whereClause}
             ORDER BY id ASC`,
       args,
     }),
-    getStats(),
+    getStats(eventId),
   ]);
 
   return {
@@ -193,22 +528,24 @@ export async function listAttendees({ search = '', status = 'all' } = {}) {
   };
 }
 
-export async function importAttendees(rows, mode = 'merge') {
+export async function importAttendees(eventId, rows, mode = 'merge') {
   await ensureSchema();
   const db = getDb();
+  const eid = Number(eventId);
   const replaceAll = mode === 'replace';
 
-  // Map UPPER(codigo_unico) -> canonical codigo_unico currently in DB
   const existingCodeMap = new Map();
   if (!replaceAll) {
-    const existingRes = await db.execute(`SELECT codigo_unico FROM attendees`);
+    const existingRes = await db.execute({
+      sql: `SELECT codigo_unico FROM attendees WHERE event_id = ?`,
+      args: [eid],
+    });
     for (const r of existingRes.rows) {
       const code = String(r.codigo_unico || '');
       if (code) existingCodeMap.set(code.toUpperCase(), code);
     }
   }
 
-  // Reserve explicitly provided codes first so auto-generated ones never collide
   const reservedCodes = new Set(existingCodeMap.keys());
   for (const row of rows) {
     const code = String(row.codigo_unico || '').trim();
@@ -223,7 +560,7 @@ export async function importAttendees(rows, mode = 'merge') {
 
   const statements = [];
   if (replaceAll) {
-    statements.push({ sql: 'DELETE FROM attendees', args: [] });
+    statements.push({ sql: 'DELETE FROM attendees WHERE event_id = ?', args: [eid] });
   }
 
   for (const row of rows) {
@@ -253,20 +590,19 @@ export async function importAttendees(rows, mode = 'merge') {
     }
 
     statements.push({
-      sql: `INSERT INTO attendees (nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(codigo_unico) DO UPDATE SET
+      sql: `INSERT INTO attendees (event_id, nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(event_id, codigo_unico) DO UPDATE SET
               nombre = excluded.nombre,
               apellidos = excluded.apellidos,
               email = excluded.email,
               tipo_entrada = excluded.tipo_entrada,
               ha_entrado = excluded.ha_entrado,
               hora_entrada = excluded.hora_entrada`,
-      args: [nombre, apellidos, email, tipoEntrada, codigoUnico, haEntrado, horaEntrada],
+      args: [eid, nombre, apellidos, email, tipoEntrada, codigoUnico, haEntrado, horaEntrada],
     });
   }
 
-  // Execute in atomic write batch (chunked if very large Excel > 500 rows)
   const CHUNK_SIZE = 200;
   if (statements.length <= CHUNK_SIZE) {
     await db.batch(statements, 'write');
@@ -281,24 +617,22 @@ export async function importAttendees(rows, mode = 'merge') {
     generatedCodes,
     inserted: replaceAll ? rows.length : inserted,
     updated: replaceAll ? 0 : updated,
-    stats: await getStats(),
+    stats: await getStats(eid),
   };
 }
 
-export async function createAttendee({
-  nombre = '',
-  apellidos = '',
-  email = '',
-  tipo_entrada = '',
-  codigo_unico = '',
-}) {
+export async function createAttendee(
+  eventId,
+  { nombre = '', apellidos = '', email = '', tipo_entrada = '', codigo_unico = '' }
+) {
   await ensureSchema();
   const db = getDb();
+  const eid = Number(eventId);
 
   const cleanNombre = String(nombre).trim();
   const cleanApellidos = String(apellidos).trim();
   const cleanEmail = String(email).trim();
-  const cleanTipo = String(tipo_entrada).trim() || 'General';
+  const cleanTipo = String(tipo_entrada).trim() || 'Familia';
   let cleanCode = String(codigo_unico).trim();
 
   if (!cleanNombre) {
@@ -307,36 +641,39 @@ export async function createAttendee({
 
   if (cleanCode) {
     const dup = await db.execute({
-      sql: `SELECT id, nombre, apellidos FROM attendees WHERE UPPER(TRIM(codigo_unico)) = UPPER(TRIM(?))`,
-      args: [cleanCode],
+      sql: `SELECT id, nombre, apellidos FROM attendees WHERE event_id = ? AND UPPER(TRIM(codigo_unico)) = UPPER(TRIM(?))`,
+      args: [eid, cleanCode],
     });
     if (dup.rows.length > 0) {
       const existing = dup.rows[0];
       throw new Error(
-        `Ya existe un asistente con el código "${cleanCode}" (${existing.nombre} ${existing.apellidos}).`
+        `Ya existe un asistente en este evento con el código "${cleanCode}" (${existing.nombre} ${existing.apellidos}).`
       );
     }
   } else {
-    const existingRes = await db.execute(`SELECT UPPER(codigo_unico) AS code FROM attendees`);
+    const existingRes = await db.execute({
+      sql: `SELECT UPPER(codigo_unico) AS code FROM attendees WHERE event_id = ?`,
+      args: [eid],
+    });
     const usedCodes = new Set(existingRes.rows.map((r) => String(r.code || '')));
     cleanCode = generateUniqueCode(usedCodes);
   }
 
   const insertRes = await db.execute({
-    sql: `INSERT INTO attendees (nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada)
-          VALUES (?, ?, ?, ?, ?, 'NO', '')`,
-    args: [cleanNombre, cleanApellidos, cleanEmail, cleanTipo, cleanCode],
+    sql: `INSERT INTO attendees (event_id, nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada)
+          VALUES (?, ?, ?, ?, ?, ?, 'NO', '')`,
+    args: [eid, cleanNombre, cleanApellidos, cleanEmail, cleanTipo, cleanCode],
   });
 
   const newId = Number(insertRes.lastInsertRowid);
   const [attendeeRes, stats] = await Promise.all([
     db.execute({
-      sql: `SELECT id, nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada
+      sql: `SELECT id, event_id, nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada
             FROM attendees
             WHERE id = ?`,
       args: [newId],
     }),
-    getStats(),
+    getStats(eid),
   ]);
 
   return {
@@ -345,31 +682,32 @@ export async function createAttendee({
   };
 }
 
-export async function validateAndCheckIn(rawCode) {
+export async function validateAndCheckIn(eventId, rawCode) {
   await ensureSchema();
   const db = getDb();
+  const eid = Number(eventId);
 
   const code = String(rawCode ?? '').trim();
   if (!code) {
     return {
       status: 'NOT_FOUND',
       code: '',
-      stats: await getStats(),
+      stats: await getStats(eid),
     };
   }
 
   const foundRes = await db.execute({
-    sql: `SELECT id, nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada
+    sql: `SELECT id, event_id, nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada
           FROM attendees
-          WHERE UPPER(TRIM(codigo_unico)) = UPPER(TRIM(?))`,
-    args: [code],
+          WHERE event_id = ? AND UPPER(TRIM(codigo_unico)) = UPPER(TRIM(?))`,
+    args: [eid, code],
   });
 
   if (foundRes.rows.length === 0) {
     return {
       status: 'NOT_FOUND',
       code,
-      stats: await getStats(),
+      stats: await getStats(eid),
     };
   }
 
@@ -380,27 +718,26 @@ export async function validateAndCheckIn(rawCode) {
       status: 'ALREADY_USED',
       code: attendee.codigo_unico,
       attendee,
-      stats: await getStats(),
+      stats: await getStats(eid),
     };
   }
 
-  // Conditional atomic UPDATE ensures two concurrent scans cannot both succeed
   const horaEntrada = getCurrentTimeHHMMSS();
   const updateRes = await db.execute({
     sql: `UPDATE attendees
           SET ha_entrado = 'SÍ', hora_entrada = ?
-          WHERE id = ? AND ha_entrado != 'SÍ'`,
-    args: [horaEntrada, attendee.id],
+          WHERE id = ? AND event_id = ? AND ha_entrado != 'SÍ'`,
+    args: [horaEntrada, attendee.id, eid],
   });
 
   const [latestRes, stats] = await Promise.all([
     db.execute({
-      sql: `SELECT id, nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada
+      sql: `SELECT id, event_id, nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada
             FROM attendees
             WHERE id = ?`,
       args: [attendee.id],
     }),
-    getStats(),
+    getStats(eid),
   ]);
 
   const latest = mapAttendeeRow(latestRes.rows[0]);
@@ -422,20 +759,21 @@ export async function validateAndCheckIn(rawCode) {
   };
 }
 
-export async function toggleAttendeeStatus(id) {
+export async function toggleAttendeeStatus(eventId, id) {
   await ensureSchema();
   const db = getDb();
-
+  const eid = Number(eventId);
   const attendeeId = Number(id);
+
   if (!Number.isInteger(attendeeId)) {
     return null;
   }
 
   const existingRes = await db.execute({
-    sql: `SELECT id, nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada
+    sql: `SELECT id, event_id, nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada
           FROM attendees
-          WHERE id = ?`,
-    args: [attendeeId],
+          WHERE id = ? AND event_id = ?`,
+    args: [attendeeId, eid],
   });
 
   if (existingRes.rows.length === 0) {
@@ -450,18 +788,18 @@ export async function toggleAttendeeStatus(id) {
   await db.execute({
     sql: `UPDATE attendees
           SET ha_entrado = ?, hora_entrada = ?
-          WHERE id = ?`,
-    args: [nextStatus, nextHora, attendeeId],
+          WHERE id = ? AND event_id = ?`,
+    args: [nextStatus, nextHora, attendeeId, eid],
   });
 
   const [updatedRes, stats] = await Promise.all([
     db.execute({
-      sql: `SELECT id, nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada
+      sql: `SELECT id, event_id, nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada
             FROM attendees
             WHERE id = ?`,
       args: [attendeeId],
     }),
-    getStats(),
+    getStats(eid),
   ]);
 
   return {
@@ -470,44 +808,10 @@ export async function toggleAttendeeStatus(id) {
   };
 }
 
-export async function clearAllAttendees() {
+export async function clearAllAttendees(eventId) {
   await ensureSchema();
   const db = getDb();
-  await db.execute('DELETE FROM attendees');
-  return { stats: await getStats() };
-}
-
-export async function deleteAttendeeById(id) {
-  await ensureSchema();
-  const db = getDb();
-  await db.execute({ sql: 'DELETE FROM attendees WHERE id = ?', args: [Number(id)] });
-}
-
-export async function getEventSettings() {
-  await ensureSchema();
-  const db = getDb();
-  const res = await db.execute(
-    `SELECT titulo, fecha, ubicacion FROM event_settings WHERE id = 1`
-  );
-  const row = res.rows[0];
-  return {
-    titulo: String(row?.titulo ?? ''),
-    fecha: String(row?.fecha ?? ''),
-    ubicacion: String(row?.ubicacion ?? ''),
-  };
-}
-
-export async function saveEventSettings({ titulo = '', fecha = '', ubicacion = '' }) {
-  await ensureSchema();
-  const db = getDb();
-  await db.execute({
-    sql: `INSERT INTO event_settings (id, titulo, fecha, ubicacion)
-          VALUES (1, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET
-            titulo = excluded.titulo,
-            fecha = excluded.fecha,
-            ubicacion = excluded.ubicacion`,
-    args: [String(titulo).trim(), String(fecha).trim(), String(ubicacion).trim()],
-  });
-  return getEventSettings();
+  const eid = Number(eventId);
+  await db.execute({ sql: 'DELETE FROM attendees WHERE event_id = ?', args: [eid] });
+  return { stats: await getStats(eid) };
 }

@@ -58,7 +58,7 @@ async function startServer() {
       console.log(`  Móvil (Wi-Fi):  No se detectó una IP de red local.`);
     }
     console.log('');
-    console.log(`  \x1b[2mContraseña de acceso: variable APP_PASSWORD (por defecto: evento2026)\x1b[0m`);
+    console.log(`  \x1b[2mContraseña de acceso: variable APP_PASSWORD (por defecto: admin)\x1b[0m`);
     console.log(`\x1b[36m${divider}\x1b[0m`);
     console.log('');
   });

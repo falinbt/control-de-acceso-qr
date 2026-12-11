@@ -23,6 +23,7 @@ import {
 } from '../utils/audio';
 
 interface EscanerTabProps {
+  eventSlug: string;
   stats: Stats;
   onScanCompleted: (stats: Stats) => void;
 }
@@ -36,7 +37,11 @@ interface ScanHistoryItem {
 const COOLDOWN_MS = 2500;
 const SCANNER_ELEMENT_ID = 'qr-reader-viewport';
 
-export const EscanerTab: React.FC<EscanerTabProps> = ({ stats, onScanCompleted }) => {
+export const EscanerTab: React.FC<EscanerTabProps> = ({
+  eventSlug,
+  stats,
+  onScanCompleted,
+}) => {
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const isMountedRef = useRef(true);
   const isProcessingRef = useRef(false);
@@ -96,7 +101,7 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({ stats, onScanCompleted }
       lastScannedCodeRef.current = trimmed.toUpperCase();
 
       try {
-        const result = await scanCode(trimmed);
+        const result = await scanCode(eventSlug, trimmed);
         if (!isMountedRef.current) return;
 
         setLastResult(result);
@@ -140,7 +145,7 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({ stats, onScanCompleted }
         isProcessingRef.current = false;
       }
     },
-    [onScanCompleted, triggerCooldown]
+    [eventSlug, onScanCompleted, triggerCooldown]
   );
 
   const stopCamera = useCallback(async () => {
@@ -464,6 +469,43 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({ stats, onScanCompleted }
             </select>
           </div>
         )}
+
+        {/* Prueba rápida de los 3 tonos diferenciados */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-4 py-2 text-xs">
+          <span className="font-semibold text-slate-500">Probar tonos de aviso:</span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                unlockAudio();
+                playSuccessBeep();
+              }}
+              className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-bold text-emerald-700 hover:bg-emerald-100"
+            >
+              ✓ Permitido
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                unlockAudio();
+                playDuplicateWarningBeep();
+              }}
+              className="rounded-lg border border-orange-200 bg-orange-50 px-2.5 py-1 font-bold text-orange-700 hover:bg-orange-100"
+            >
+              ⚠ Duplicado
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                unlockAudio();
+                playErrorBeep();
+              }}
+              className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 font-bold text-rose-700 hover:bg-rose-100"
+            >
+              ✕ No encontrado
+            </button>
+          </div>
+        </div>
 
         {/* Visor de cámara */}
         <div className="relative bg-slate-950 p-3 sm:p-4">

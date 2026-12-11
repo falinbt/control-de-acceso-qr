@@ -10,7 +10,9 @@
     "generate-sample": "node scripts/create-sample-excel.js"
   },
   "dependencies": {
+    "@expo-google-fonts/inter": "^0.4.3",
     "@libsql/client": "^0.18.0",
+    "@resvg/resvg-js": "^2.6.2",
     "archiver": "^7.0.1",
     "dotenv": "^18.0.10",
     "exceljs": "^4.4.0",

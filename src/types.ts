@@ -1,5 +1,32 @@
+export interface Stats {
+  total: number;
+  entered: number;
+  pending: number;
+}
+
+export type AuthRole = 'admin' | 'event' | null;
+
+export interface AuthState {
+  authenticated: boolean;
+  role: AuthRole;
+  allowedSlug: string | null;
+}
+
+export interface EventItem {
+  id: number;
+  slug: string;
+  titulo: string;
+  fecha: string;
+  ubicacion: string;
+  created_at: string;
+  has_password?: boolean;
+  access_password?: string;
+  stats: Stats;
+}
+
 export interface Attendee {
   id: number;
+  event_id: number;
   nombre: string;
   apellidos: string;
   email: string;
@@ -7,12 +34,6 @@ export interface Attendee {
   codigo_unico: string;
   ha_entrado: 'SÍ' | 'NO';
   hora_entrada: string;
-}
-
-export interface Stats {
-  total: number;
-  entered: number;
-  pending: number;
 }
 
 export interface AttendeesResponse {

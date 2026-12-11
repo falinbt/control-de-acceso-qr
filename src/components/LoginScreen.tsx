@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
 import { Lock, Eye, EyeOff, QrCode, AlertTriangle, LogIn } from 'lucide-react';
 import { loginWithPassword } from '../api';
+import type { AuthState } from '../types';
 
 interface LoginScreenProps {
-  onAuthenticated: () => void;
+  onAuthenticated: (auth: AuthState) => void;
 }
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated }) => {
@@ -19,8 +20,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated }) => 
     setSubmitting(true);
     setError(null);
     try {
-      await loginWithPassword(password);
-      onAuthenticated();
+      const res = await loginWithPassword(password);
+      onAuthenticated({
+        authenticated: true,
+        role: res.role,
+        allowedSlug: res.allowedSlug,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Contraseña incorrecta.');
       setPassword('');
@@ -40,7 +45,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated }) => 
             Control de Acceso QR
           </h1>
           <p className="mt-1.5 text-sm text-slate-500">
-            Acceso protegido para organizadores y personal de puerta.
+            Introduce la contraseña general de administrador o la contraseña exclusiva de un evento.
           </p>
         </div>
 
@@ -59,7 +64,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated }) => 
                 type={showPassword ? 'text' : 'password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Introduce la contraseña..."
+                placeholder="Contraseña de admin o del evento..."
                 autoFocus
                 autoComplete="current-password"
                 className="w-full rounded-xl border-2 border-slate-200 bg-slate-50 py-3.5 pr-12 pl-4 text-base font-semibold text-slate-900 transition focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-200 focus:outline-none"
@@ -88,12 +93,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onAuthenticated }) => 
             className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-3.5 text-base font-extrabold text-white shadow-md shadow-indigo-600/20 transition hover:bg-indigo-700 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:shadow-none"
           >
             <LogIn className="h-5 w-5" />
-            {submitting ? 'Verificando...' : 'Entrar al panel'}
+            {submitting ? 'Verificando...' : 'Entrar'}
           </button>
         </form>
 
         <p className="mt-6 text-center text-xs text-slate-400">
-          Protegido mediante variable <code className="font-mono text-slate-500">APP_PASSWORD</code>
+          Con contraseña de evento accederás únicamente a ese evento.
         </p>
       </div>
     </div>

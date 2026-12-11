@@ -12,15 +12,17 @@ import {
   Users,
 } from 'lucide-react';
 import type { Attendee, EventSettings } from '../types';
-import { updateEventSettings } from '../api';
+import { updateEvent } from '../api';
 
 interface ImprimirTabProps {
+  eventSlug: string;
   attendees: Attendee[];
   eventSettings: EventSettings;
   onEventSettingsChange: (next: EventSettings) => void;
 }
 
 export const ImprimirTab: React.FC<ImprimirTabProps> = ({
+  eventSlug,
   attendees,
   eventSettings,
   onEventSettingsChange,
@@ -82,8 +84,12 @@ export const ImprimirTab: React.FC<ImprimirTabProps> = ({
     setSavingSettings(true);
     setSavedNotice(false);
     try {
-      const saved = await updateEventSettings(form);
-      onEventSettingsChange(saved);
+      const res = await updateEvent(eventSlug, form);
+      onEventSettingsChange({
+        titulo: res.event.titulo,
+        fecha: res.event.fecha,
+        ubicacion: res.event.ubicacion,
+      });
       setSavedNotice(true);
       setTimeout(() => setSavedNotice(false), 2500);
     } finally {
@@ -101,7 +107,17 @@ export const ImprimirTab: React.FC<ImprimirTabProps> = ({
     if (attendees.length === 0) return;
     setDownloadingZip(true);
     try {
-      const res = await fetch('/api/qr-zip');
+      const params = new URLSearchParams();
+      params.set('titulo', form.titulo.trim());
+      params.set('fecha', form.fecha.trim());
+      params.set('ubicacion', form.ubicacion.trim());
+
+      const res = await fetch(
+        `/api/events/${encodeURIComponent(eventSlug)}/qr-zip?${params.toString()}`,
+        {
+          credentials: 'same-origin',
+        }
+      );
       if (!res.ok) {
         throw new Error('No se pudo generar el archivo ZIP');
       }
@@ -109,13 +125,13 @@ export const ImprimirTab: React.FC<ImprimirTabProps> = ({
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `entradas_qr_${new Date().toISOString().slice(0, 10)}.zip`;
+      link.download = `entradas_${eventSlug}_${new Date().toISOString().slice(0, 10)}.zip`;
       document.body.appendChild(link);
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
     } catch {
-      alert('Ocurrió un error al descargar los códigos QR en ZIP.');
+      alert('Ocurrió un error al descargar las entradas completas en ZIP.');
     } finally {
       setDownloadingZip(false);
     }
@@ -148,7 +164,7 @@ export const ImprimirTab: React.FC<ImprimirTabProps> = ({
               className="inline-flex items-center justify-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-5 py-3 text-sm font-bold text-indigo-800 transition hover:bg-indigo-100 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
             >
               <FolderArchive className="h-5 w-5" />
-              {downloadingZip ? 'Generando ZIP...' : 'Descargar todos los QR (.zip)'}
+              {downloadingZip ? 'Generando entradas ZIP...' : 'Descargar entradas completas (.zip)'}
             </button>
 
             <button
@@ -290,7 +306,7 @@ export const ImprimirTab: React.FC<ImprimirTabProps> = ({
                   <div className="min-w-0 flex-1 space-y-2.5">
                     <div>
                       <span className="inline-block rounded-md bg-slate-900 px-2.5 py-1 text-xs font-extrabold tracking-wider text-white uppercase">
-                        {attendee.tipo_entrada || 'Entrada General'}
+                        {attendee.tipo_entrada || 'Familia'}
                       </span>
                     </div>
 

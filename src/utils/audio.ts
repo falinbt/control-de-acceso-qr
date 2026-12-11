@@ -1,4 +1,4 @@
-// Generación de alertas sonoras usando Web Audio API (sin archivos externos)
+// Generación de 3 alertas sonoras claramente diferenciadas usando Web Audio API
 
 let sharedAudioCtx: AudioContext | null = null;
 
@@ -22,90 +22,122 @@ export function unlockAudio() {
   getAudioContext();
 }
 
-/** Pitido suave y agradable de confirmación (acceso permitido) */
+/**
+ * 1. ACCESO PERMITIDO:
+ * Acorde alegre y limpio de 3 notas ascendentes (Do6 -> Mi6 -> Sol6).
+ */
 export function playSuccessBeep() {
   try {
     const ctx = getAudioContext();
     if (!ctx) return;
 
     const now = ctx.currentTime;
+    const notes = [
+      { freq: 1046.5, start: 0, dur: 0.11, peak: 0.24 },
+      { freq: 1318.5, start: 0.085, dur: 0.12, peak: 0.26 },
+      { freq: 1567.98, start: 0.175, dur: 0.24, peak: 0.28 },
+    ];
 
-    // Primera nota suave (A5 = 880 Hz)
-    const osc1 = ctx.createOscillator();
-    const gain1 = ctx.createGain();
-    osc1.type = 'sine';
-    osc1.frequency.setValueAtTime(880, now);
-    gain1.gain.setValueAtTime(0.001, now);
-    gain1.gain.exponentialRampToValueAtTime(0.22, now + 0.02);
-    gain1.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
-    osc1.connect(gain1);
-    gain1.connect(ctx.destination);
-    osc1.start(now);
-    osc1.stop(now + 0.15);
+    for (const n of notes) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(n.freq, now + n.start);
 
-    // Segunda nota ascendente (C#6 = 1108.73 Hz)
-    const osc2 = ctx.createOscillator();
-    const gain2 = ctx.createGain();
-    osc2.type = 'sine';
-    osc2.frequency.setValueAtTime(1108.73, now + 0.1);
-    gain2.gain.setValueAtTime(0.001, now + 0.1);
-    gain2.gain.exponentialRampToValueAtTime(0.25, now + 0.12);
-    gain2.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
-    osc2.connect(gain2);
-    gain2.connect(ctx.destination);
-    osc2.start(now + 0.1);
-    osc2.stop(now + 0.34);
+      gain.gain.setValueAtTime(0.001, now + n.start);
+      gain.gain.exponentialRampToValueAtTime(n.peak, now + n.start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + n.start + n.dur);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + n.start);
+      osc.stop(now + n.start + n.dur + 0.02);
+    }
   } catch {
     // Silenciar si el navegador bloquea el audio
   }
 }
 
-/** Sonido de advertencia para entrada ya utilizada */
+/**
+ * 2. ENTRADA YA UTILIZADA (DUPLICADA):
+ * Doble pulso bitonal de advertencia medio-agudo ("bi-bo, bi-bo").
+ */
 export function playDuplicateWarningBeep() {
   try {
     const ctx = getAudioContext();
     if (!ctx) return;
 
     const now = ctx.currentTime;
+    const pulses = [0, 0.24];
 
-    [0, 0.2].forEach((offset) => {
+    for (const offset of pulses) {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'triangle';
-      osc.frequency.setValueAtTime(370, now + offset);
-      osc.frequency.linearRampToValueAtTime(280, now + offset + 0.14);
+      osc.frequency.setValueAtTime(680, now + offset);
+      osc.frequency.setValueAtTime(460, now + offset + 0.09);
+
       gain.gain.setValueAtTime(0.001, now + offset);
-      gain.gain.exponentialRampToValueAtTime(0.32, now + offset + 0.015);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.16);
+      gain.gain.exponentialRampToValueAtTime(0.36, now + offset + 0.012);
+      gain.gain.setValueAtTime(0.32, now + offset + 0.15);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.2);
+
       osc.connect(gain);
       gain.connect(ctx.destination);
       osc.start(now + offset);
-      osc.stop(now + offset + 0.17);
-    });
+      osc.stop(now + offset + 0.21);
+    }
   } catch {
     // Silenciar si el navegador bloquea el audio
   }
 }
 
-/** Sonido grave de error para código no encontrado */
+/**
+ * 3. CÓDIGO NO ENCONTRADO EN LA BASE DE DATOS:
+ * Triple zumbido grave y contundente descendente ("BZZZ - BZZZ - BZZZ") muy distinguible.
+ */
 export function playErrorBeep() {
   try {
     const ctx = getAudioContext();
     if (!ctx) return;
 
     const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(210, now);
-    osc.frequency.linearRampToValueAtTime(150, now + 0.32);
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.exponentialRampToValueAtTime(0.22, now + 0.02);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.36);
+    const buzzes = [
+      { start: 0, dur: 0.14, freq: 205 },
+      { start: 0.18, dur: 0.14, freq: 165 },
+      { start: 0.36, dur: 0.26, freq: 118 },
+    ];
+
+    for (const b of buzzes) {
+      const oscMain = ctx.createOscillator();
+      const oscSub = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
+
+      oscMain.type = 'sawtooth';
+      oscMain.frequency.setValueAtTime(b.freq, now + b.start);
+
+      oscSub.type = 'square';
+      oscSub.frequency.setValueAtTime(b.freq * 0.5, now + b.start);
+
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(900, now + b.start);
+
+      gain.gain.setValueAtTime(0.001, now + b.start);
+      gain.gain.exponentialRampToValueAtTime(0.32, now + b.start + 0.015);
+      gain.gain.setValueAtTime(0.28, now + b.start + b.dur - 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + b.start + b.dur);
+
+      oscMain.connect(filter);
+      oscSub.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+
+      oscMain.start(now + b.start);
+      oscSub.start(now + b.start);
+      oscMain.stop(now + b.start + b.dur + 0.02);
+      oscSub.stop(now + b.start + b.dur + 0.02);
+    }
   } catch {
     // Silenciar si el navegador bloquea el audio
   }

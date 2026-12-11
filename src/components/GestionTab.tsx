@@ -19,6 +19,7 @@ import type { Attendee, Stats, StatusFilter } from '../types';
 import { uploadExcelFile, createAttendee, toggleAttendee, clearAttendees } from '../api';
 
 interface GestionTabProps {
+  eventSlug: string;
   attendees: Attendee[];
   stats: Stats;
   search: string;
@@ -29,7 +30,19 @@ interface GestionTabProps {
   onDataChanged: () => Promise<void>;
 }
 
+const PRESET_TICKET_TYPES = ['Familia', 'Jefe', 'Jefa', 'Rover'] as const;
+
+function getTipoBadgeClass(tipoRaw: string) {
+  const norm = tipoRaw.trim().toLowerCase();
+  if (norm === 'familia') return 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200';
+  if (norm === 'jefe') return 'bg-blue-50 text-blue-700 ring-1 ring-blue-200';
+  if (norm === 'jefa') return 'bg-purple-50 text-purple-700 ring-1 ring-purple-200';
+  if (norm === 'rover') return 'bg-rose-50 text-rose-700 ring-1 ring-rose-200';
+  return 'bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200';
+}
+
 export const GestionTab: React.FC<GestionTabProps> = ({
+  eventSlug,
   attendees,
   stats,
   search,
@@ -54,11 +67,13 @@ export const GestionTab: React.FC<GestionTabProps> = ({
 
   // Estado del formulario de alta manual
   const nombreInputRef = useRef<HTMLInputElement>(null);
+  const customTipoInputRef = useRef<HTMLInputElement>(null);
+  const [isCustomTipo, setIsCustomTipo] = useState(false);
   const [manualForm, setManualForm] = useState({
     nombre: '',
     apellidos: '',
     email: '',
-    tipo_entrada: 'General',
+    tipo_entrada: 'Familia',
     codigo_unico: '',
   });
   const [addingManual, setAddingManual] = useState(false);
@@ -82,7 +97,7 @@ export const GestionTab: React.FC<GestionTabProps> = ({
     setUploading(true);
     setFeedback(null);
     try {
-      const result = await uploadExcelFile(file, uploadMode);
+      const result = await uploadExcelFile(eventSlug, file, uploadMode);
       const genMsg =
         result.generatedCodes > 0
           ? ` Se generaron automáticamente ${result.generatedCodes} código(s) único(s).`
@@ -125,7 +140,7 @@ export const GestionTab: React.FC<GestionTabProps> = ({
     setTogglingId(attendee.id);
     setFeedback(null);
     try {
-      await toggleAttendee(attendee.id);
+      await toggleAttendee(eventSlug, attendee.id);
       await onDataChanged();
     } catch (err) {
       setFeedback({
@@ -141,7 +156,7 @@ export const GestionTab: React.FC<GestionTabProps> = ({
     setClearing(true);
     setFeedback(null);
     try {
-      await clearAttendees();
+      await clearAttendees(eventSlug);
       setShowClearModal(false);
       setFeedback({
         type: 'success',
@@ -168,19 +183,27 @@ export const GestionTab: React.FC<GestionTabProps> = ({
       return;
     }
 
+    if (isCustomTipo && !manualForm.tipo_entrada.trim()) {
+      setManualFeedback({
+        type: 'error',
+        message: 'Escribe el tipo de entrada personalizado o vuelve al desplegable.',
+      });
+      return;
+    }
+
     setAddingManual(true);
     setManualFeedback(null);
     try {
-      const res = await createAttendee(manualForm);
+      const res = await createAttendee(eventSlug, manualForm);
       setManualFeedback({
         type: 'success',
-        message: `Asistente añadido sin modificar el resto de la lista: ${res.attendee.nombre} ${res.attendee.apellidos} (Código asignado: ${res.attendee.codigo_unico}).`,
+        message: `Asistente añadido sin modificar el resto de la lista: ${res.attendee.nombre} ${res.attendee.apellidos} (${res.attendee.tipo_entrada} · Código: ${res.attendee.codigo_unico}).`,
       });
       setManualForm({
         nombre: '',
         apellidos: '',
         email: '',
-        tipo_entrada: manualForm.tipo_entrada || 'General',
+        tipo_entrada: isCustomTipo ? manualForm.tipo_entrada : manualForm.tipo_entrada || 'Familia',
         codigo_unico: '',
       });
       await onDataChanged();
@@ -280,7 +303,7 @@ export const GestionTab: React.FC<GestionTabProps> = ({
             </a>
 
             <a
-              href="/api/attendees/export"
+              href={`/api/events/${encodeURIComponent(eventSlug)}/attendees/export`}
               download
               aria-disabled={stats.total === 0}
               onClick={(e) => {
@@ -477,24 +500,59 @@ export const GestionTab: React.FC<GestionTabProps> = ({
               >
                 Tipo de Entrada
               </label>
-              <input
-                id="manual-tipo"
-                type="text"
-                list="tipos-entrada-sugeridos"
-                value={manualForm.tipo_entrada}
-                onChange={(e) =>
-                  setManualForm((prev) => ({ ...prev, tipo_entrada: e.target.value }))
-                }
-                placeholder="General, VIP..."
-                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none"
-              />
-              <datalist id="tipos-entrada-sugeridos">
-                <option value="General" />
-                <option value="VIP" />
-                <option value="Invitado" />
-                <option value="Prensa" />
-                <option value="Ponente" />
-              </datalist>
+              {isCustomTipo ? (
+                <div className="flex gap-1.5">
+                  <input
+                    ref={customTipoInputRef}
+                    id="manual-tipo"
+                    type="text"
+                    value={manualForm.tipo_entrada}
+                    onChange={(e) =>
+                      setManualForm((prev) => ({ ...prev, tipo_entrada: e.target.value }))
+                    }
+                    placeholder="Escribe el tipo..."
+                    className="min-w-0 flex-1 rounded-xl border border-indigo-400 bg-white px-3 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsCustomTipo(false);
+                      setManualForm((prev) => ({ ...prev, tipo_entrada: 'Familia' }));
+                    }}
+                    className="shrink-0 rounded-xl border border-slate-300 bg-slate-100 px-2.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-200"
+                  >
+                    Lista
+                  </button>
+                </div>
+              ) : (
+                <div className="flex gap-1.5">
+                  <select
+                    id="manual-tipo"
+                    value={manualForm.tipo_entrada}
+                    onChange={(e) =>
+                      setManualForm((prev) => ({ ...prev, tipo_entrada: e.target.value }))
+                    }
+                    className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-medium text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+                  >
+                    {PRESET_TICKET_TYPES.map((tipo) => (
+                      <option key={tipo} value={tipo}>
+                        {tipo}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsCustomTipo(true);
+                      setManualForm((prev) => ({ ...prev, tipo_entrada: '' }));
+                      setTimeout(() => customTipoInputRef.current?.focus(), 0);
+                    }}
+                    className="shrink-0 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700 transition hover:bg-indigo-100"
+                  >
+                    Otro
+                  </button>
+                </div>
+              )}
             </div>
 
             <div>
@@ -650,8 +708,10 @@ export const GestionTab: React.FC<GestionTabProps> = ({
                       </td>
                       <td className="px-4 py-3.5 text-slate-600">{a.email || '—'}</td>
                       <td className="px-4 py-3.5">
-                        <span className="inline-flex rounded-lg bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-700">
-                          {a.tipo_entrada || 'General'}
+                        <span
+                          className={`inline-flex rounded-lg px-2.5 py-1 text-xs font-bold ${getTipoBadgeClass(a.tipo_entrada || 'Familia')}`}
+                        >
+                          {a.tipo_entrada || 'Familia'}
                         </span>
                       </td>
                       <td className="px-4 py-3.5">
