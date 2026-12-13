@@ -1,6 +1,15 @@
 # 🎟️ Control de Acceso QR
 
-**Control de Acceso QR** es una aplicación web pensada para organizar el acceso con entradas QR en cualquier evento (festivales, campamentos, comidas, galas, reuniones de grupo...) de forma sencilla, rápida y **100 % gratuita**, sin necesidad de saber programar ni pagar programas caros.
+![Licencia MIT](https://img.shields.io/badge/Licencia-MIT-22c55e?style=for-the-badge)
+![100% Gratis](https://img.shields.io/badge/Coste-100%25_Gratis-4f46e5?style=for-the-badge)
+![Idioma Español](https://img.shields.io/badge/Idioma-Espa%C3%B1ol-f59e0b?style=for-the-badge)
+![React + Express + Turso](https://img.shields.io/badge/Stack-React_%7C_Express_%7C_Turso-0f172a?style=for-the-badge)
+
+**Control de Acceso QR** es una aplicación web gratuita y de código abierto pensada para organizar el acceso con entradas QR en cualquier evento (festivales, campamentos, comidas, galas, asociaciones, grupos scouts...) de forma sencilla, rápida y **100 % gratuita**, sin necesidad de saber programar ni pagar programas caros.
+
+[![Desplegar gratis en Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Ffalinbt%2Fcontrol-de-acceso-qr&env=TURSO_DATABASE_URL,TURSO_AUTH_TOKEN,APP_PASSWORD&envDescription=Pega%20tu%20URL%20y%20Token%20gratuitos%20de%20Turso%20y%20elige%20tu%20contrase%C3%B1a%20de%20administrador)
+
+> ⭐ **¿Te ha resultado útil para tu evento o asociación?** Dale a la estrella (**Star**) arriba a la derecha para ayudar a que más gente encuentre esta herramienta gratuita.
 
 Con esta web puedes:
 - 📋 Subir una lista de asistentes desde **Excel** (o añadir personas a mano en 5 segundos).
@@ -331,3 +340,13 @@ Cuando arranque verás un recuadro colorido parecido a este:
 
 - **¿Es obligatorio pagar algo en GitHub, Turso o Vercel?**
   No. Los planes gratuitos de los tres servicios sobran con creces para gestionar eventos con miles de asistentes y escaneos.
+
+---
+
+## 🤝 Comparte y contribuye
+
+Este proyecto es **software libre bajo licencia MIT** ([ver LICENSE](LICENSE)): puedes usarlo, copiarlo y adaptarlo libremente para tus eventos, asociaciones, colegios o grupos.
+
+- ⭐ Si te ayuda a organizar tus eventos, **deja una estrella en GitHub** para darle visibilidad.
+- 📣 Compártelo con otros organizadores que necesiten un control de entradas QR gratuito y sin complicaciones.
+- 💡 Si encuentras un error o quieres proponer una mejora, puedes abrir un *Issue* en este repositorio.
