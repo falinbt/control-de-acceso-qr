@@ -3,17 +3,34 @@ import crypto from 'node:crypto';
 import { createClient } from '@libsql/client';
 import {
   getAppPassword,
+  getAppUsername,
   hashUserPassword,
   verifyUserPassword,
   encryptAtRest,
   decryptAtRest,
 } from './auth.js';
+import {
+  getPublicSigningJwk,
+  parseAndVerifyQrInput,
+  signQrPayload,
+} from './services/qr-crypto.js';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const APP_TIMEZONE = process.env.APP_TIMEZONE || 'Europe/Madrid';
 const RESET_TOKEN_TTL_MS = 60 * 60 * 1000; // 1 hora
 const VERIFY_EMAIL_TTL_MS = 24 * 60 * 60 * 1000; // 24 horas
 export const CURRENT_CONSENT_VERSION = '2026-12-23';
+
+export const DEFAULT_SYSTEM_TAGS = [
+  { nombre: 'PERSONAL', tone: 'brand' },
+  { nombre: 'FAMILIA', tone: 'brand' },
+  { nombre: 'VIP', tone: 'warn' },
+  { nombre: 'MENOR DE EDAD', tone: 'invalid' },
+  { nombre: 'CON CONSUMICIÓN', tone: 'valid' },
+  { nombre: 'PRENSA', tone: 'brand' },
+];
+
+const VALID_TAG_TONES = new Set(['brand', 'valid', 'warn', 'invalid']);
 
 const SPANISH_MONTHS = {
   enero: '01',
@@ -82,9 +99,47 @@ export function normalizeEmail(raw) {
   return String(raw ?? '').trim().toLowerCase();
 }
 
+export function normalizeUsername(raw) {
+  return String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, '');
+}
+
 export function isValidEmail(raw) {
   const email = normalizeEmail(raw);
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email);
+}
+
+export function normalizeTagsArray(raw) {
+  let list = [];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) list = parsed;
+      } catch {
+        list = [];
+      }
+    } else if (trimmed) {
+      list = trimmed.split(/[,;|]/);
+    }
+  }
+
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    const clean = String(item ?? '').trim().slice(0, 40);
+    if (!clean) continue;
+    const upper = clean.toUpperCase();
+    if (seen.has(upper)) continue;
+    seen.add(upper);
+    out.push(upper);
+  }
+  return out;
 }
 
 export function getTodayIsoDate() {
@@ -120,10 +175,6 @@ export function formatIsoDateSpanish(isoDate) {
   }
 }
 
-/**
- * Resuelve una fecha YYYY-MM-DD fiable a partir de event_date o del texto libre fecha
- * (ej. "19 diciembre 2026, 13:00h" -> "2026-12-19").
- */
 export function resolveEventIsoDate(eventDateRaw, fechaTextRaw) {
   const direct = String(eventDateRaw ?? '').trim();
   if (/^\d{4}-\d{2}-\d{2}$/.test(direct)) {
@@ -138,24 +189,19 @@ export function resolveEventIsoDate(eventDateRaw, fechaTextRaw) {
 
   if (!text) return '';
 
-  // YYYY-MM-DD en el texto
   const isoMatch = text.match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
   if (isoMatch) {
     const [, y, m, d] = isoMatch;
     return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
   }
 
-  // DD/MM/YYYY o DD-MM-YYYY
   const dmyMatch = text.match(/(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
   if (dmyMatch) {
     const [, d, m, y] = dmyMatch;
     return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
   }
 
-  // "19 diciembre 2026" o "18 de mayo de 2026"
-  const esMatch = text.match(
-    /(\d{1,2})\s+(?:de\s+)?([a-z]+)\s+(?:de\s+|del\s+)?(\d{4})/
-  );
+  const esMatch = text.match(/(\d{1,2})\s+(?:de\s+)?([a-z]+)\s+(?:de\s+|del\s+)?(\d{4})/);
   if (esMatch) {
     const [, d, monthWord, y] = esMatch;
     const monthNum = SPANISH_MONTHS[monthWord];
@@ -167,10 +213,42 @@ export function resolveEventIsoDate(eventDateRaw, fechaTextRaw) {
   return '';
 }
 
+async function ensureColumns(db, tableName, columnSpecs) {
+  const res = await db.execute(`PRAGMA table_info(${tableName})`);
+  const existing = new Set(res.rows.map((r) => String(r.name)));
+  for (const [colName, colDef] of columnSpecs) {
+    if (!existing.has(colName)) {
+      await db.execute(`ALTER TABLE ${tableName} ADD COLUMN ${colName} ${colDef}`);
+    }
+  }
+}
+
 export async function ensureSchema() {
   if (!schemaInitPromise) {
     schemaInitPromise = (async () => {
       const db = getDb();
+
+      // 0. Tabla de cuentas de organizadores / gestores aprobados por admin
+      await db.batch(
+        [
+          `CREATE TABLE IF NOT EXISTS managers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL UNIQUE,
+            display_name TEXT NOT NULL DEFAULT '',
+            email TEXT NOT NULL DEFAULT '',
+            password_hash TEXT NOT NULL,
+            logo_data_url TEXT NOT NULL DEFAULT '',
+            active INTEGER NOT NULL DEFAULT 1,
+            token_version INTEGER NOT NULL DEFAULT 1,
+            must_change_password INTEGER NOT NULL DEFAULT 1,
+            max_events INTEGER NOT NULL DEFAULT 0,
+            expires_at TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+          )`,
+          `CREATE INDEX IF NOT EXISTS idx_managers_username_lower ON managers (LOWER(username))`,
+        ],
+        'write'
+      );
 
       // 1. Tabla principal de eventos
       await db.execute(`
@@ -182,30 +260,41 @@ export async function ensureSchema() {
           event_date TEXT NOT NULL DEFAULT '',
           ubicacion TEXT NOT NULL DEFAULT '',
           access_password TEXT NOT NULL DEFAULT '',
+          logo_data_url TEXT NOT NULL DEFAULT '',
+          owner_manager_id INTEGER,
+          anti_passback_minutes INTEGER NOT NULL DEFAULT 0,
+          is_template INTEGER NOT NULL DEFAULT 0,
+          template_name TEXT NOT NULL DEFAULT '',
+          multiday_enabled INTEGER NOT NULL DEFAULT 0,
+          event_end_date TEXT NOT NULL DEFAULT '',
+          total_capacity INTEGER NOT NULL DEFAULT 0,
+          capacity_alert_email TEXT NOT NULL DEFAULT '',
+          alerted_thresholds TEXT NOT NULL DEFAULT '[]',
+          seat_map_enabled INTEGER NOT NULL DEFAULT 0,
+          signing_key_version INTEGER NOT NULL DEFAULT 1,
           created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
       `);
 
-      const eventColsRes = await db.execute(`PRAGMA table_info(events)`);
-      const eventColNames = new Set(eventColsRes.rows.map((r) => String(r.name)));
+      await ensureColumns(db, 'events', [
+        ['access_password', "TEXT NOT NULL DEFAULT ''"],
+        ['event_date', "TEXT NOT NULL DEFAULT ''"],
+        ['logo_data_url', "TEXT NOT NULL DEFAULT ''"],
+        ['owner_manager_id', 'INTEGER'],
+        ['anti_passback_minutes', 'INTEGER NOT NULL DEFAULT 0'],
+        ['is_template', 'INTEGER NOT NULL DEFAULT 0'],
+        ['template_name', "TEXT NOT NULL DEFAULT ''"],
+        ['multiday_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+        ['event_end_date', "TEXT NOT NULL DEFAULT ''"],
+        ['total_capacity', 'INTEGER NOT NULL DEFAULT 0'],
+        ['capacity_alert_email', "TEXT NOT NULL DEFAULT ''"],
+        ['alerted_thresholds', "TEXT NOT NULL DEFAULT '[]'"],
+        ['seat_map_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+        ['signing_key_version', 'INTEGER NOT NULL DEFAULT 1'],
+      ]);
+      await db.execute(`CREATE INDEX IF NOT EXISTS idx_events_owner ON events (owner_manager_id)`);
 
-      if (!eventColNames.has('access_password')) {
-        await db.execute(
-          `ALTER TABLE events ADD COLUMN access_password TEXT NOT NULL DEFAULT ''`
-        );
-      }
-      if (!eventColNames.has('event_date')) {
-        await db.execute(
-          `ALTER TABLE events ADD COLUMN event_date TEXT NOT NULL DEFAULT ''`
-        );
-      }
-      if (!eventColNames.has('logo_data_url')) {
-        await db.execute(
-          `ALTER TABLE events ADD COLUMN logo_data_url TEXT NOT NULL DEFAULT ''`
-        );
-      }
-
-      // 1b. Tabla de marca global (white-label)
+      // 1b. Tabla de marca global (white-label oficial)
       await db.batch(
         [
           `CREATE TABLE IF NOT EXISTS brand_settings (
@@ -218,7 +307,41 @@ export async function ensureSchema() {
         'write'
       );
 
-      // 2. Tabla de asistentes por evento
+      // 1c. Etiquetas personalizadas permanentes del organizador (y predeterminadas del sistema)
+      await db.batch(
+        [
+          `CREATE TABLE IF NOT EXISTS custom_tags (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner_manager_id INTEGER,
+            nombre TEXT NOT NULL,
+            tone TEXT NOT NULL DEFAULT 'brand',
+            is_default INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+          )`,
+          `CREATE INDEX IF NOT EXISTS idx_custom_tags_owner ON custom_tags (owner_manager_id)`,
+        ],
+        'write'
+      );
+
+      // Sembrar etiquetas predeterminadas del sistema (sin Jefe/Jefa/Rover; con PERSONAL)
+      const existingDefaultsRes = await db.execute(
+        `SELECT UPPER(TRIM(nombre)) AS n FROM custom_tags WHERE owner_manager_id IS NULL AND is_default = 1`
+      );
+      const existingDefaults = new Set(existingDefaultsRes.rows.map((r) => String(r.n)));
+      const seedStmts = [];
+      for (const tag of DEFAULT_SYSTEM_TAGS) {
+        if (!existingDefaults.has(tag.nombre)) {
+          seedStmts.push({
+            sql: `INSERT INTO custom_tags (owner_manager_id, nombre, tone, is_default) VALUES (NULL, ?, ?, 1)`,
+            args: [tag.nombre, tag.tone],
+          });
+        }
+      }
+      if (seedStmts.length > 0) {
+        await db.batch(seedStmts, 'write');
+      }
+
+      // 2. Tabla de asistentes por evento (con columnas aditivas para Fases 1-4)
       const tableCheck = await db.execute(
         `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'attendees'`
       );
@@ -229,13 +352,30 @@ export async function ensureSchema() {
             `CREATE TABLE IF NOT EXISTS attendees (
               id INTEGER PRIMARY KEY AUTOINCREMENT,
               event_id INTEGER NOT NULL,
+              modality_id INTEGER,
               nombre TEXT NOT NULL DEFAULT '',
               apellidos TEXT NOT NULL DEFAULT '',
               email TEXT NOT NULL DEFAULT '',
-              tipo_entrada TEXT NOT NULL DEFAULT '',
+              dni TEXT NOT NULL DEFAULT '',
+              telefono TEXT NOT NULL DEFAULT '',
+              tipo_entrada TEXT NOT NULL DEFAULT 'Familia',
+              etiquetas TEXT NOT NULL DEFAULT '[]',
               codigo_unico TEXT NOT NULL,
+              qr_token TEXT NOT NULL DEFAULT '',
               ha_entrado TEXT NOT NULL DEFAULT 'NO',
               hora_entrada TEXT NOT NULL DEFAULT '',
+              entered_at_ts INTEGER,
+              last_scan_ts INTEGER,
+              revoked INTEGER NOT NULL DEFAULT 0,
+              revoked_at TEXT NOT NULL DEFAULT '',
+              revoked_reason TEXT NOT NULL DEFAULT '',
+              es_abono_multidia INTEGER NOT NULL DEFAULT 0,
+              rrpp_id INTEGER,
+              promo_code_id INTEGER,
+              discount_applied_centimos INTEGER NOT NULL DEFAULT 0,
+              seat_id INTEGER,
+              email_sent_at TEXT NOT NULL DEFAULT '',
+              updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
               created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
               UNIQUE(event_id, codigo_unico)
             )`,
@@ -246,98 +386,31 @@ export async function ensureSchema() {
           'write'
         );
       } else {
-        const colsRes = await db.execute(`PRAGMA table_info(attendees)`);
-        const hasEventId = colsRes.rows.some((r) => String(r.name) === 'event_id');
-
-        if (!hasEventId) {
-          const existingCountRes = await db.execute(`SELECT COUNT(*) AS cnt FROM attendees`);
-          const existingCount = Number(existingCountRes.rows[0]?.cnt || 0);
-
-          let legacySettings = { titulo: '', fecha: '', ubicacion: '' };
-          const settingsTableCheck = await db.execute(
-            `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'event_settings'`
-          );
-          if (settingsTableCheck.rows.length > 0) {
-            const sRes = await db.execute(
-              `SELECT titulo, fecha, ubicacion FROM event_settings WHERE id = 1`
-            );
-            if (sRes.rows[0]) {
-              legacySettings = {
-                titulo: String(sRes.rows[0].titulo ?? '').trim(),
-                fecha: String(sRes.rows[0].fecha ?? '').trim(),
-                ubicacion: String(sRes.rows[0].ubicacion ?? '').trim(),
-              };
-            }
-          }
-
-          let defaultEventId = null;
-          if (existingCount > 0 || legacySettings.titulo) {
-            const titulo = legacySettings.titulo || 'Evento Principal';
-            const slug = slugifyEventName(titulo);
-            const evInsert = await db.execute({
-              sql: `INSERT OR IGNORE INTO events (slug, titulo, fecha, event_date, ubicacion) VALUES (?, ?, ?, ?, ?)`,
-              args: [
-                slug,
-                titulo,
-                legacySettings.fecha,
-                resolveEventIsoDate('', legacySettings.fecha),
-                legacySettings.ubicacion,
-              ],
-            });
-            if (evInsert.lastInsertRowid) {
-              defaultEventId = Number(evInsert.lastInsertRowid);
-            } else {
-              const evFound = await db.execute({
-                sql: `SELECT id FROM events WHERE slug = ?`,
-                args: [slug],
-              });
-              defaultEventId = Number(evFound.rows[0]?.id || 1);
-            }
-          }
-
-          await db.execute(`
-            CREATE TABLE IF NOT EXISTS attendees_v2 (
-              id INTEGER PRIMARY KEY AUTOINCREMENT,
-              event_id INTEGER NOT NULL,
-              nombre TEXT NOT NULL DEFAULT '',
-              apellidos TEXT NOT NULL DEFAULT '',
-              email TEXT NOT NULL DEFAULT '',
-              tipo_entrada TEXT NOT NULL DEFAULT '',
-              codigo_unico TEXT NOT NULL,
-              ha_entrado TEXT NOT NULL DEFAULT 'NO',
-              hora_entrada TEXT NOT NULL DEFAULT '',
-              created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-              UNIQUE(event_id, codigo_unico)
-            )
-          `);
-
-          if (existingCount > 0 && defaultEventId !== null) {
-            await db.execute({
-              sql: `INSERT INTO attendees_v2 (id, event_id, nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada, created_at)
-                    SELECT id, ?, nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada, created_at
-                    FROM attendees`,
-              args: [defaultEventId],
-            });
-          }
-
-          await db.batch(
-            [
-              `DROP TABLE attendees`,
-              `ALTER TABLE attendees_v2 RENAME TO attendees`,
-              `CREATE INDEX IF NOT EXISTS idx_attendees_event_id ON attendees (event_id)`,
-              `CREATE INDEX IF NOT EXISTS idx_attendees_event_code ON attendees (event_id, UPPER(codigo_unico))`,
-              `CREATE INDEX IF NOT EXISTS idx_attendees_email_lower ON attendees (LOWER(TRIM(email)))`,
-            ],
-            'write'
-          );
-        } else {
-          await db.execute(
-            `CREATE INDEX IF NOT EXISTS idx_attendees_email_lower ON attendees (LOWER(TRIM(email)))`
-          );
-        }
+        await ensureColumns(db, 'attendees', [
+          ['modality_id', 'INTEGER'],
+          ['dni', "TEXT NOT NULL DEFAULT ''"],
+          ['telefono', "TEXT NOT NULL DEFAULT ''"],
+          ['etiquetas', "TEXT NOT NULL DEFAULT '[]'"],
+          ['qr_token', "TEXT NOT NULL DEFAULT ''"],
+          ['entered_at_ts', 'INTEGER'],
+          ['last_scan_ts', 'INTEGER'],
+          ['revoked', 'INTEGER NOT NULL DEFAULT 0'],
+          ['revoked_at', "TEXT NOT NULL DEFAULT ''"],
+          ['revoked_reason', "TEXT NOT NULL DEFAULT ''"],
+          ['es_abono_multidia', 'INTEGER NOT NULL DEFAULT 0'],
+          ['rrpp_id', 'INTEGER'],
+          ['promo_code_id', 'INTEGER'],
+          ['discount_applied_centimos', 'INTEGER NOT NULL DEFAULT 0'],
+          ['seat_id', 'INTEGER'],
+          ['email_sent_at', "TEXT NOT NULL DEFAULT ''"],
+          ['updated_at', "TEXT NOT NULL DEFAULT ''"],
+        ]);
+        await db.execute(
+          `CREATE INDEX IF NOT EXISTS idx_attendees_email_lower ON attendees (LOWER(TRIM(email)))`
+        );
       }
 
-      // 3. Tablas de usuarios asistentes, consentimiento y tokens de verificación/restablecimiento
+      // 3. Tablas de usuarios asistentes, consentimiento y tokens
       await db.batch(
         [
           `CREATE TABLE IF NOT EXISTS users (
@@ -373,26 +446,196 @@ export async function ensureSchema() {
         'write'
       );
 
-      const userColsRes = await db.execute(`PRAGMA table_info(users)`);
-      const userColNames = new Set(userColsRes.rows.map((r) => String(r.name)));
-      if (!userColNames.has('email_verified')) {
-        await db.execute(`ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1`);
-      }
-      if (!userColNames.has('privacy_accepted_at')) {
-        await db.execute(`ALTER TABLE users ADD COLUMN privacy_accepted_at TEXT NOT NULL DEFAULT ''`);
-      }
-      if (!userColNames.has('consent_version')) {
-        await db.execute(`ALTER TABLE users ADD COLUMN consent_version TEXT NOT NULL DEFAULT ''`);
-      }
-      if (!userColNames.has('age_confirmed')) {
-        await db.execute(`ALTER TABLE users ADD COLUMN age_confirmed INTEGER NOT NULL DEFAULT 0`);
-      }
+      await ensureColumns(db, 'users', [
+        ['email_verified', 'INTEGER NOT NULL DEFAULT 1'],
+        ['privacy_accepted_at', "TEXT NOT NULL DEFAULT ''"],
+        ['consent_version', "TEXT NOT NULL DEFAULT ''"],
+        ['age_confirmed', 'INTEGER NOT NULL DEFAULT 0'],
+      ]);
+
+      // 4. Tablas completas del modelo de datos Fase 0 (soporte Fases 1-4 sin reescrituras)
+      await db.batch(
+        [
+          `CREATE TABLE IF NOT EXISTS ticket_modalities (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_id INTEGER NOT NULL,
+            nombre TEXT NOT NULL,
+            descripcion TEXT NOT NULL DEFAULT '',
+            precio_centimos INTEGER NOT NULL DEFAULT 0,
+            moneda TEXT NOT NULL DEFAULT 'EUR',
+            cupo INTEGER NOT NULL DEFAULT 0,
+            etiquetas TEXT NOT NULL DEFAULT '[]',
+            hora_inicio TEXT NOT NULL DEFAULT '',
+            hora_limite TEXT NOT NULL DEFAULT '',
+            es_abono_multidia INTEGER NOT NULL DEFAULT 0,
+            dias_validos TEXT NOT NULL DEFAULT '[]',
+            extras_default TEXT NOT NULL DEFAULT '[]',
+            alerted_thresholds TEXT NOT NULL DEFAULT '[]',
+            activa INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+          )`,
+          `CREATE INDEX IF NOT EXISTS idx_modalities_event ON ticket_modalities (event_id)`,
+
+          `CREATE TABLE IF NOT EXISTS attendee_extras (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_id INTEGER NOT NULL,
+            attendee_id INTEGER NOT NULL,
+            nombre TEXT NOT NULL,
+            cantidad_total INTEGER NOT NULL DEFAULT 1,
+            cantidad_usada INTEGER NOT NULL DEFAULT 0,
+            last_redeemed_ts INTEGER,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+          )`,
+          `CREATE INDEX IF NOT EXISTS idx_extras_attendee ON attendee_extras (attendee_id)`,
+
+          `CREATE TABLE IF NOT EXISTS multiday_checkins (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_id INTEGER NOT NULL,
+            attendee_id INTEGER NOT NULL,
+            day_iso TEXT NOT NULL,
+            hora_entrada TEXT NOT NULL DEFAULT '',
+            entered_at_ts INTEGER NOT NULL,
+            device_id TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(attendee_id, day_iso)
+          )`,
+          `CREATE INDEX IF NOT EXISTS idx_multiday_event ON multiday_checkins (event_id, attendee_id)`,
+
+          `CREATE TABLE IF NOT EXISTS scan_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_id INTEGER NOT NULL,
+            attendee_id INTEGER,
+            codigo_unico TEXT NOT NULL DEFAULT '',
+            client_op_id TEXT UNIQUE,
+            action TEXT NOT NULL,
+            extra_name TEXT NOT NULL DEFAULT '',
+            offline INTEGER NOT NULL DEFAULT 0,
+            device_id TEXT NOT NULL DEFAULT '',
+            scanned_at_ts INTEGER NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+          )`,
+          `CREATE INDEX IF NOT EXISTS idx_scan_logs_event ON scan_logs (event_id, id DESC)`,
+
+          `CREATE TABLE IF NOT EXISTS blacklist_entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner_manager_id INTEGER,
+            event_id INTEGER,
+            field_type TEXT NOT NULL,
+            normalized_value TEXT NOT NULL,
+            reason TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+          )`,
+          `CREATE INDEX IF NOT EXISTS idx_blacklist_lookup ON blacklist_entries (field_type, normalized_value)`,
+
+          `CREATE TABLE IF NOT EXISTS waitlist_entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_id INTEGER NOT NULL,
+            modality_id INTEGER,
+            nombre TEXT NOT NULL DEFAULT '',
+            apellidos TEXT NOT NULL DEFAULT '',
+            email TEXT NOT NULL,
+            telefono TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'WAITING',
+            notified_at TEXT NOT NULL DEFAULT '',
+            claim_token_hash TEXT NOT NULL DEFAULT '',
+            expires_at INTEGER,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+          )`,
+          `CREATE INDEX IF NOT EXISTS idx_waitlist_event ON waitlist_entries (event_id, modality_id, status)`,
+
+          `CREATE TABLE IF NOT EXISTS promo_codes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_id INTEGER NOT NULL,
+            codigo TEXT NOT NULL,
+            discount_type TEXT NOT NULL DEFAULT 'PERCENT',
+            discount_value INTEGER NOT NULL DEFAULT 0,
+            max_uses INTEGER NOT NULL DEFAULT 0,
+            uses_count INTEGER NOT NULL DEFAULT 0,
+            expires_at TEXT NOT NULL DEFAULT '',
+            activa INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(event_id, codigo)
+          )`,
+          `CREATE INDEX IF NOT EXISTS idx_promo_event ON promo_codes (event_id)`,
+
+          `CREATE TABLE IF NOT EXISTS rrpp_promoters (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_id INTEGER NOT NULL,
+            nombre TEXT NOT NULL,
+            codigo_ref TEXT NOT NULL,
+            email TEXT NOT NULL DEFAULT '',
+            activo INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(event_id, codigo_ref)
+          )`,
+          `CREATE INDEX IF NOT EXISTS idx_rrpp_event ON rrpp_promoters (event_id)`,
+
+          `CREATE TABLE IF NOT EXISTS event_seats (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_id INTEGER NOT NULL,
+            modality_id INTEGER,
+            tipo TEXT NOT NULL DEFAULT 'SEAT',
+            zona_etiqueta TEXT NOT NULL DEFAULT '',
+            codigo_asiento TEXT NOT NULL,
+            pos_x INTEGER NOT NULL DEFAULT 0,
+            pos_y INTEGER NOT NULL DEFAULT 0,
+            capacidad INTEGER NOT NULL DEFAULT 1,
+            status TEXT NOT NULL DEFAULT 'FREE',
+            attendee_id INTEGER,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(event_id, codigo_asiento)
+          )`,
+          `CREATE INDEX IF NOT EXISTS idx_seats_event ON event_seats (event_id)`,
+
+          `CREATE TABLE IF NOT EXISTS capacity_alerts_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_id INTEGER NOT NULL,
+            modality_id INTEGER,
+            threshold INTEGER NOT NULL,
+            current_count INTEGER NOT NULL,
+            capacity INTEGER NOT NULL,
+            notified_email INTEGER NOT NULL DEFAULT 0,
+            dismissed INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+          )`,
+          `CREATE INDEX IF NOT EXISTS idx_capacity_alerts_event ON capacity_alerts_log (event_id)`,
+        ],
+        'write'
+      );
     })().catch((err) => {
       schemaInitPromise = null;
       throw err;
     });
   }
   await schemaInitPromise;
+}
+
+// --- HELPERS DE MAPEO ---
+
+function isIsoDateExpired(isoDate) {
+  const clean = String(isoDate ?? '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return false;
+  return clean < getTodayIsoDate();
+}
+
+function mapManagerRow(row) {
+  if (!row) return null;
+  const expiresAt = String(row.expires_at ?? '');
+  return {
+    id: Number(row.id),
+    username: String(row.username ?? ''),
+    display_name: String(row.display_name ?? ''),
+    email: String(row.email ?? ''),
+    logo_data_url: String(row.logo_data_url ?? ''),
+    active: Number(row.active) === 1,
+    token_version: Number(row.token_version ?? 1),
+    must_change_password: Number(row.must_change_password) === 1,
+    max_events: Number(row.max_events ?? 0),
+    expires_at: expiresAt,
+    is_expired: isIsoDateExpired(expiresAt),
+    events_count: Number(row.events_count ?? 0),
+    created_at: String(row.created_at ?? ''),
+  };
 }
 
 function mapEventRow(row, includePassword = false, globalLogo = '') {
@@ -402,7 +645,8 @@ function mapEventRow(row, includePassword = false, globalLogo = '') {
   const eventDate = String(row.event_date ?? '');
   const resolvedDate = resolveEventIsoDate(eventDate, fecha);
   const eventLogo = String(row.logo_data_url ?? '');
-  const effectiveLogo = eventLogo || globalLogo || '';
+  const managerLogo = String(row.manager_logo_data_url ?? '');
+  const effectiveLogo = eventLogo || managerLogo || globalLogo || '';
 
   const base = {
     id: Number(row.id),
@@ -414,6 +658,12 @@ function mapEventRow(row, includePassword = false, globalLogo = '') {
     ubicacion: String(row.ubicacion ?? ''),
     logo_data_url: eventLogo,
     effective_logo_url: effectiveLogo,
+    owner_manager_id:
+      row.owner_manager_id !== null && row.owner_manager_id !== undefined
+        ? Number(row.owner_manager_id)
+        : null,
+    owner_username: String(row.owner_username ?? ''),
+    anti_passback_minutes: Number(row.anti_passback_minutes ?? 0),
     created_at: String(row.created_at ?? ''),
     has_password: Boolean(plainPassword),
     stats: {
@@ -430,16 +680,35 @@ function mapEventRow(row, includePassword = false, globalLogo = '') {
 
 function mapAttendeeRow(row) {
   if (!row) return null;
+  const eventId = Number(row.event_id);
+  const codigoUnico = String(row.codigo_unico ?? '');
+  const storedToken = String(row.qr_token ?? '').trim();
+  const qrToken = storedToken || (eventId && codigoUnico ? signQrPayload(eventId, codigoUnico) : '');
+
   return {
     id: Number(row.id),
-    event_id: Number(row.event_id),
+    event_id: eventId,
     nombre: String(row.nombre ?? ''),
     apellidos: String(row.apellidos ?? ''),
     email: String(row.email ?? ''),
-    tipo_entrada: String(row.tipo_entrada ?? ''),
-    codigo_unico: String(row.codigo_unico ?? ''),
+    dni: String(row.dni ?? ''),
+    telefono: String(row.telefono ?? ''),
+    tipo_entrada: String(row.tipo_entrada ?? '') || 'Familia',
+    etiquetas: normalizeTagsArray(row.etiquetas),
+    codigo_unico: codigoUnico,
+    qr_token: qrToken,
     ha_entrado: normalizeHaEntrado(row.ha_entrado),
     hora_entrada: String(row.hora_entrada ?? ''),
+    entered_at_ts:
+      row.entered_at_ts !== null && row.entered_at_ts !== undefined
+        ? Number(row.entered_at_ts)
+        : null,
+    last_scan_ts:
+      row.last_scan_ts !== null && row.last_scan_ts !== undefined
+        ? Number(row.last_scan_ts)
+        : null,
+    revoked: Number(row.revoked ?? 0) === 1,
+    revoked_reason: String(row.revoked_reason ?? ''),
   };
 }
 
@@ -461,7 +730,7 @@ export function generateUniqueCode(usedUpperCodes) {
   return fallback;
 }
 
-export function getCurrentTimeHHMMSS() {
+export function getCurrentTimeHHMMSS(date = new Date()) {
   try {
     return new Intl.DateTimeFormat('es-ES', {
       timeZone: APP_TIMEZONE,
@@ -469,12 +738,11 @@ export function getCurrentTimeHHMMSS() {
       minute: '2-digit',
       second: '2-digit',
       hour12: false,
-    }).format(new Date());
+    }).format(date);
   } catch {
-    const now = new Date();
-    const hh = String(now.getHours()).padStart(2, '0');
-    const mm = String(now.getMinutes()).padStart(2, '0');
-    const ss = String(now.getSeconds()).padStart(2, '0');
+    const hh = String(date.getHours()).padStart(2, '0');
+    const mm = String(date.getMinutes()).padStart(2, '0');
+    const ss = String(date.getSeconds()).padStart(2, '0');
     return `${hh}:${mm}:${ss}`;
   }
 }
@@ -485,6 +753,396 @@ export function normalizeHaEntrado(value) {
     return 'SÍ';
   }
   return 'NO';
+}
+
+function computeMinutesAgo(enteredAtTs, nowTs = Date.now()) {
+  if (!Number.isFinite(enteredAtTs) || enteredAtTs <= 0) return null;
+  const diffMs = Math.max(0, nowTs - enteredAtTs);
+  return Math.floor(diffMs / 60000);
+}
+
+// --- CUENTAS DE GESTORES / ORGANIZADORES (ADMIN -> MANAGERS) ---
+
+export async function listManagers() {
+  await ensureSchema();
+  const db = getDb();
+  const res = await db.execute(`
+    SELECT
+      m.*,
+      COUNT(e.id) AS events_count
+    FROM managers m
+    LEFT JOIN events e ON e.owner_manager_id = m.id
+    GROUP BY m.id
+    ORDER BY m.id DESC
+  `);
+  return res.rows.map(mapManagerRow);
+}
+
+export async function findManagerById(id) {
+  await ensureSchema();
+  const db = getDb();
+  const mid = Number(id);
+  if (!Number.isInteger(mid)) return null;
+  const res = await db.execute({
+    sql: `
+      SELECT m.*, COUNT(e.id) AS events_count
+      FROM managers m
+      LEFT JOIN events e ON e.owner_manager_id = m.id
+      WHERE m.id = ?
+      GROUP BY m.id
+      LIMIT 1
+    `,
+    args: [mid],
+  });
+  return mapManagerRow(res.rows[0]);
+}
+
+export async function findManagerAuthByUsername(rawUsername) {
+  await ensureSchema();
+  const db = getDb();
+  const username = normalizeUsername(rawUsername);
+  if (!username) return null;
+  const res = await db.execute({
+    sql: `SELECT * FROM managers WHERE LOWER(username) = ? LIMIT 1`,
+    args: [username],
+  });
+  const row = res.rows[0];
+  if (!row) return null;
+  return {
+    ...mapManagerRow(row),
+    password_hash: String(row.password_hash ?? ''),
+  };
+}
+
+export async function authenticateManager(rawUsername, rawPassword) {
+  const manager = await findManagerAuthByUsername(rawUsername);
+  if (!manager) return { ok: false, reason: 'INVALID_CREDENTIALS' };
+  if (!verifyUserPassword(String(rawPassword ?? ''), manager.password_hash)) {
+    return { ok: false, reason: 'INVALID_CREDENTIALS' };
+  }
+  if (!manager.active) {
+    return {
+      ok: false,
+      reason: 'REVOKED',
+      error: 'Tu cuenta de gestor ha sido revocada por el administrador.',
+    };
+  }
+  if (manager.is_expired) {
+    return {
+      ok: false,
+      reason: 'EXPIRED',
+      error: `Tu acceso de gestor caducó el ${manager.expires_at}. Contacta con el administrador para renovarlo.`,
+    };
+  }
+  const { password_hash: _ph, ...safeManager } = manager;
+  return { ok: true, manager: safeManager };
+}
+
+/** Verificación en vivo de sesión de gestor (permite revocación instantánea real) */
+export async function verifyManagerSessionLive(managerId, tokenVersion) {
+  const manager = await findManagerById(managerId);
+  if (!manager) return null;
+  if (!manager.active) return null;
+  if (manager.is_expired) return null;
+  if (Number(manager.token_version) !== Number(tokenVersion)) return null;
+  return manager;
+}
+
+export async function createManager({
+  username: rawUsername = '',
+  display_name = '',
+  email = '',
+  password = '',
+  max_events = 0,
+  expires_at = '',
+  must_change_password = true,
+}) {
+  await ensureSchema();
+  const db = getDb();
+
+  const username = normalizeUsername(rawUsername);
+  const cleanDisplayName = String(display_name ?? '').trim() || username;
+  const cleanEmail = normalizeEmail(email);
+  const cleanPass = String(password ?? '');
+  const maxEventsNum = Math.max(0, Number.parseInt(String(max_events ?? '0'), 10) || 0);
+  const cleanExpires = /^\d{4}-\d{2}-\d{2}$/.test(String(expires_at ?? '').trim())
+    ? String(expires_at).trim()
+    : '';
+
+  if (username.length < 3 || username.length > 32) {
+    throw new Error(
+      'El nombre de usuario debe tener entre 3 y 32 caracteres (solo letras, números, puntos, guiones o guion bajo).'
+    );
+  }
+  if (username === getAppUsername().toLowerCase() || username === 'admin') {
+    throw new Error('El nombre de usuario "admin" está reservado para el administrador principal.');
+  }
+  if (cleanPass.length < 6) {
+    throw new Error('La contraseña inicial debe tener al menos 6 caracteres.');
+  }
+  if (cleanEmail && !isValidEmail(cleanEmail)) {
+    throw new Error('El correo electrónico del gestor no tiene un formato válido.');
+  }
+
+  const dup = await findManagerAuthByUsername(username);
+  if (dup) {
+    throw new Error(`Ya existe un gestor con el usuario "${username}".`);
+  }
+
+  const hash = hashUserPassword(cleanPass);
+  const res = await db.execute({
+    sql: `INSERT INTO managers (username, display_name, email, password_hash, active, token_version, must_change_password, max_events, expires_at)
+          VALUES (?, ?, ?, ?, 1, 1, ?, ?, ?)`,
+    args: [
+      username,
+      cleanDisplayName,
+      cleanEmail,
+      hash,
+      must_change_password ? 1 : 0,
+      maxEventsNum,
+      cleanExpires,
+    ],
+  });
+
+  return findManagerById(Number(res.lastInsertRowid));
+}
+
+export async function updateManager(
+  id,
+  { active, display_name, email, max_events, expires_at }
+) {
+  await ensureSchema();
+  const db = getDb();
+  const existing = await findManagerById(id);
+  if (!existing) return null;
+
+  const nextActive = active === undefined ? existing.active : Boolean(active);
+  const nextDisplay =
+    display_name === undefined ? existing.display_name : String(display_name).trim() || existing.username;
+  const nextEmail = email === undefined ? existing.email : normalizeEmail(email);
+  if (nextEmail && !isValidEmail(nextEmail)) {
+    throw new Error('El correo electrónico no tiene un formato válido.');
+  }
+  const nextMaxEvents =
+    max_events === undefined
+      ? existing.max_events
+      : Math.max(0, Number.parseInt(String(max_events ?? '0'), 10) || 0);
+  let nextExpires = existing.expires_at;
+  if (expires_at !== undefined) {
+    const t = String(expires_at ?? '').trim();
+    nextExpires = /^\d{4}-\d{2}-\d{2}$/.test(t) ? t : '';
+  }
+
+  // Si se revoca o reactiva, incrementamos token_version para invalidar cookies antiguas de inmediato
+  const bumpVersion = active !== undefined && nextActive !== existing.active ? 1 : 0;
+
+  await db.execute({
+    sql: `UPDATE managers
+          SET active = ?,
+              display_name = ?,
+              email = ?,
+              max_events = ?,
+              expires_at = ?,
+              token_version = token_version + ?
+          WHERE id = ?`,
+    args: [
+      nextActive ? 1 : 0,
+      nextDisplay,
+      nextEmail,
+      nextMaxEvents,
+      nextExpires,
+      bumpVersion,
+      existing.id,
+    ],
+  });
+
+  return findManagerById(existing.id);
+}
+
+export async function resetManagerPassword(id, newPassword, mustChange = true) {
+  await ensureSchema();
+  const db = getDb();
+  const existing = await findManagerById(id);
+  if (!existing) return null;
+
+  const cleanPass = String(newPassword ?? '');
+  if (cleanPass.length < 6) {
+    throw new Error('La nueva contraseña debe tener al menos 6 caracteres.');
+  }
+
+  const hash = hashUserPassword(cleanPass);
+  await db.execute({
+    sql: `UPDATE managers
+          SET password_hash = ?,
+              must_change_password = ?,
+              token_version = token_version + 1
+          WHERE id = ?`,
+    args: [hash, mustChange ? 1 : 0, existing.id],
+  });
+
+  return findManagerById(existing.id);
+}
+
+export async function changeManagerOwnPassword(managerId, currentPassword, newPassword) {
+  await ensureSchema();
+  const db = getDb();
+  const res = await db.execute({
+    sql: `SELECT * FROM managers WHERE id = ? LIMIT 1`,
+    args: [Number(managerId)],
+  });
+  const row = res.rows[0];
+  if (!row) throw new Error('Cuenta de gestor no encontrada.');
+
+  if (!verifyUserPassword(String(currentPassword ?? ''), String(row.password_hash ?? ''))) {
+    throw new Error('La contraseña actual es incorrecta.');
+  }
+  const cleanNew = String(newPassword ?? '');
+  if (cleanNew.length < 6) {
+    throw new Error('La nueva contraseña debe tener al menos 6 caracteres.');
+  }
+  if (cleanNew === String(currentPassword ?? '')) {
+    throw new Error('La nueva contraseña debe ser diferente a la actual.');
+  }
+
+  const nextHash = hashUserPassword(cleanNew);
+  await db.execute({
+    sql: `UPDATE managers
+          SET password_hash = ?,
+              must_change_password = 0,
+              token_version = token_version + 1
+          WHERE id = ?`,
+    args: [nextHash, Number(managerId)],
+  });
+
+  return findManagerById(managerId);
+}
+
+export async function setManagerLogo(managerId, logoDataUrl = '') {
+  await ensureSchema();
+  const db = getDb();
+  const clean = String(logoDataUrl ?? '').trim();
+  await db.execute({
+    sql: `UPDATE managers SET logo_data_url = ? WHERE id = ?`,
+    args: [clean, Number(managerId)],
+  });
+  return findManagerById(managerId);
+}
+
+export async function deleteManager(id) {
+  await ensureSchema();
+  const db = getDb();
+  const existing = await findManagerById(id);
+  if (!existing) return false;
+
+  // Al borrar un gestor, eliminamos sus etiquetas propias y desvinculamos sus eventos (pasan a admin para no perder datos accidentalmente)
+  await db.batch(
+    [
+      { sql: `DELETE FROM custom_tags WHERE owner_manager_id = ?`, args: [existing.id] },
+      { sql: `UPDATE events SET owner_manager_id = NULL WHERE owner_manager_id = ?`, args: [existing.id] },
+      { sql: `DELETE FROM managers WHERE id = ?`, args: [existing.id] },
+    ],
+    'write'
+  );
+  return true;
+}
+
+// --- ETIQUETAS PERSONALIZADAS PERMANENTES ---
+
+export async function listCustomTags(ownerManagerId = null) {
+  await ensureSchema();
+  const db = getDb();
+  let res;
+  if (ownerManagerId === null || ownerManagerId === undefined) {
+    // Admin ve etiquetas del sistema + etiquetas personalizadas globales (owner_manager_id IS NULL)
+    res = await db.execute(
+      `SELECT id, owner_manager_id, nombre, tone, is_default, created_at
+       FROM custom_tags
+       WHERE owner_manager_id IS NULL
+       ORDER BY is_default DESC, id ASC`
+    );
+  } else {
+    // Un gestor ve las predeterminadas del sistema + las suyas propias permanentes
+    res = await db.execute({
+      sql: `SELECT id, owner_manager_id, nombre, tone, is_default, created_at
+            FROM custom_tags
+            WHERE (owner_manager_id IS NULL AND is_default = 1)
+               OR owner_manager_id = ?
+            ORDER BY is_default DESC, id ASC`,
+      args: [Number(ownerManagerId)],
+    });
+  }
+
+  return res.rows.map((r) => ({
+    id: Number(r.id),
+    owner_manager_id:
+      r.owner_manager_id !== null && r.owner_manager_id !== undefined
+        ? Number(r.owner_manager_id)
+        : null,
+    nombre: String(r.nombre ?? ''),
+    tone: VALID_TAG_TONES.has(String(r.tone)) ? String(r.tone) : 'brand',
+    is_default: Number(r.is_default) === 1,
+    created_at: String(r.created_at ?? ''),
+  }));
+}
+
+export async function createCustomTag({ ownerManagerId = null, nombre = '', tone = 'brand' }) {
+  await ensureSchema();
+  const db = getDb();
+  const cleanName = String(nombre ?? '').trim().toUpperCase().slice(0, 36);
+  const cleanTone = VALID_TAG_TONES.has(String(tone)) ? String(tone) : 'brand';
+  const ownerId =
+    ownerManagerId !== null && ownerManagerId !== undefined ? Number(ownerManagerId) : null;
+
+  if (cleanName.length < 2) {
+    throw new Error('La etiqueta debe tener al menos 2 caracteres.');
+  }
+
+  const existing = await listCustomTags(ownerId);
+  if (existing.some((t) => t.nombre.toUpperCase() === cleanName)) {
+    throw new Error(`La etiqueta "${cleanName}" ya existe en tu catálogo.`);
+  }
+
+  const res = await db.execute({
+    sql: `INSERT INTO custom_tags (owner_manager_id, nombre, tone, is_default) VALUES (?, ?, ?, 0)`,
+    args: [ownerId, cleanName, cleanTone],
+  });
+
+  return {
+    id: Number(res.lastInsertRowid),
+    owner_manager_id: ownerId,
+    nombre: cleanName,
+    tone: cleanTone,
+    is_default: false,
+  };
+}
+
+export async function deleteCustomTag(tagId, ownerManagerId = null, isAdmin = false) {
+  await ensureSchema();
+  const db = getDb();
+  const tid = Number(tagId);
+  if (!Number.isInteger(tid)) return false;
+
+  const res = await db.execute({
+    sql: `SELECT id, owner_manager_id, is_default FROM custom_tags WHERE id = ? LIMIT 1`,
+    args: [tid],
+  });
+  const row = res.rows[0];
+  if (!row) return false;
+  if (Number(row.is_default) === 1) {
+    throw new Error('Las etiquetas predeterminadas del sistema no se pueden eliminar.');
+  }
+
+  const tagOwner =
+    row.owner_manager_id !== null && row.owner_manager_id !== undefined
+      ? Number(row.owner_manager_id)
+      : null;
+
+  if (!isAdmin && tagOwner !== Number(ownerManagerId)) {
+    throw new Error('No tienes permiso para eliminar esta etiqueta.');
+  }
+
+  await db.execute({ sql: `DELETE FROM custom_tags WHERE id = ?`, args: [tid] });
+  return true;
 }
 
 // --- MARCA GLOBAL Y PERSONALIZACIÓN WHITE-LABEL ---
@@ -526,30 +1184,46 @@ export async function setEventLogoBySlug(slug, logoDataUrl = '') {
 
 // --- EVENTOS ---
 
-export async function listEvents(includePassword = false) {
+export async function listEvents(includePassword = false, ownerManagerId = null) {
   await ensureSchema();
   const db = getDb();
+  const whereClause =
+    ownerManagerId !== null && ownerManagerId !== undefined
+      ? `WHERE e.owner_manager_id = ?`
+      : '';
+  const args =
+    ownerManagerId !== null && ownerManagerId !== undefined ? [Number(ownerManagerId)] : [];
+
   const [globalLogo, res] = await Promise.all([
     getGlobalBrandLogo(),
-    db.execute(`
-      SELECT
-        e.id,
-        e.slug,
-        e.titulo,
-        e.fecha,
-        e.event_date,
-        e.ubicacion,
-        e.logo_data_url,
-        e.access_password,
-        e.created_at,
-        COUNT(a.id) AS total,
-        COALESCE(SUM(CASE WHEN a.ha_entrado = 'SÍ' THEN 1 ELSE 0 END), 0) AS entered,
-        COALESCE(SUM(CASE WHEN a.id IS NOT NULL AND a.ha_entrado != 'SÍ' THEN 1 ELSE 0 END), 0) AS pending
-      FROM events e
-      LEFT JOIN attendees a ON a.event_id = e.id
-      GROUP BY e.id
-      ORDER BY e.id DESC
-    `),
+    db.execute({
+      sql: `
+        SELECT
+          e.id,
+          e.slug,
+          e.titulo,
+          e.fecha,
+          e.event_date,
+          e.ubicacion,
+          e.logo_data_url,
+          e.owner_manager_id,
+          e.anti_passback_minutes,
+          e.access_password,
+          e.created_at,
+          m.username AS owner_username,
+          m.logo_data_url AS manager_logo_data_url,
+          COUNT(a.id) AS total,
+          COALESCE(SUM(CASE WHEN a.ha_entrado = 'SÍ' THEN 1 ELSE 0 END), 0) AS entered,
+          COALESCE(SUM(CASE WHEN a.id IS NOT NULL AND a.ha_entrado != 'SÍ' THEN 1 ELSE 0 END), 0) AS pending
+        FROM events e
+        LEFT JOIN managers m ON m.id = e.owner_manager_id
+        LEFT JOIN attendees a ON a.event_id = e.id
+        ${whereClause}
+        GROUP BY e.id
+        ORDER BY e.id DESC
+      `,
+      args,
+    }),
   ]);
   return res.rows.map((r) => mapEventRow(r, includePassword, globalLogo));
 }
@@ -572,12 +1246,17 @@ export async function getEventBySlug(slug, includePassword = false) {
           e.event_date,
           e.ubicacion,
           e.logo_data_url,
+          e.owner_manager_id,
+          e.anti_passback_minutes,
           e.access_password,
           e.created_at,
+          m.username AS owner_username,
+          m.logo_data_url AS manager_logo_data_url,
           COUNT(a.id) AS total,
           COALESCE(SUM(CASE WHEN a.ha_entrado = 'SÍ' THEN 1 ELSE 0 END), 0) AS entered,
           COALESCE(SUM(CASE WHEN a.id IS NOT NULL AND a.ha_entrado != 'SÍ' THEN 1 ELSE 0 END), 0) AS pending
         FROM events e
+        LEFT JOIN managers m ON m.id = e.owner_manager_id
         LEFT JOIN attendees a ON a.event_id = e.id
         WHERE e.slug = ?
         GROUP BY e.id
@@ -596,7 +1275,7 @@ export async function findEventByAccessPassword(rawPassword) {
   if (!candidate) return null;
 
   const res = await db.execute(
-    `SELECT id, slug, titulo, fecha, event_date, ubicacion, access_password, created_at
+    `SELECT id, slug, titulo, fecha, event_date, ubicacion, owner_manager_id, anti_passback_minutes, access_password, created_at
      FROM events
      WHERE access_password != ''`
   );
@@ -617,15 +1296,35 @@ export async function findEventByAccessPassword(rawPassword) {
   return null;
 }
 
-export async function createEvent({
-  titulo = '',
-  fecha = '',
-  event_date = '',
-  ubicacion = '',
-  access_password = '',
-}) {
+export async function createEvent(
+  {
+    titulo = '',
+    fecha = '',
+    event_date = '',
+    ubicacion = '',
+    access_password = '',
+    anti_passback_minutes = 0,
+  },
+  ownerManagerId = null
+) {
   await ensureSchema();
   const db = getDb();
+
+  const ownerId =
+    ownerManagerId !== null && ownerManagerId !== undefined ? Number(ownerManagerId) : null;
+
+  // Verificar cuota max_events y vigencia si lo crea un gestor
+  if (ownerId !== null) {
+    const manager = await findManagerById(ownerId);
+    if (!manager || !manager.active || manager.is_expired) {
+      throw new Error('Tu cuenta de gestor no está activa o ha caducado.');
+    }
+    if (manager.max_events > 0 && manager.events_count >= manager.max_events) {
+      throw new Error(
+        `Has alcanzado el límite máximo de ${manager.max_events} evento(s) asignado a tu cuenta. Elimina un evento antiguo o solicita ampliación al administrador.`
+      );
+    }
+  }
 
   const cleanTitulo = String(titulo).trim();
   const cleanEventDate = /^\d{4}-\d{2}-\d{2}$/.test(String(event_date ?? '').trim())
@@ -637,6 +1336,10 @@ export async function createEvent({
   }
   const cleanUbicacion = String(ubicacion).trim();
   const cleanPassword = String(access_password ?? '').trim();
+  const cleanAntiPassback = Math.max(
+    0,
+    Math.min(1440, Number.parseInt(String(anti_passback_minutes ?? '0'), 10) || 0)
+  );
 
   if (!cleanTitulo) {
     throw new Error('El nombre del evento es obligatorio.');
@@ -671,7 +1374,8 @@ export async function createEvent({
   }
 
   await db.execute({
-    sql: `INSERT INTO events (slug, titulo, fecha, event_date, ubicacion, access_password) VALUES (?, ?, ?, ?, ?, ?)`,
+    sql: `INSERT INTO events (slug, titulo, fecha, event_date, ubicacion, access_password, owner_manager_id, anti_passback_minutes)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     args: [
       candidateSlug,
       cleanTitulo,
@@ -679,6 +1383,8 @@ export async function createEvent({
       cleanEventDate,
       cleanUbicacion,
       storedPassword,
+      ownerId,
+      cleanAntiPassback,
     ],
   });
 
@@ -687,7 +1393,7 @@ export async function createEvent({
 
 export async function updateEventBySlug(
   slug,
-  { titulo = '', fecha = '', event_date, ubicacion = '', access_password }
+  { titulo = '', fecha = '', event_date, ubicacion = '', access_password, anti_passback_minutes }
 ) {
   await ensureSchema();
   const db = getDb();
@@ -705,6 +1411,11 @@ export async function updateEventBySlug(
     nextFecha = formatIsoDateSpanish(nextEventDate);
   }
   const nextUbicacion = String(ubicacion).trim();
+  const nextAntiPassback =
+    anti_passback_minutes !== undefined
+      ? Math.max(0, Math.min(1440, Number.parseInt(String(anti_passback_minutes), 10) || 0))
+      : existing.anti_passback_minutes;
+
   let nextStoredPassword = existing.access_password
     ? encryptAtRest(existing.access_password)
     : '';
@@ -719,9 +1430,7 @@ export async function updateEventBySlug(
       }
       const dup = await findEventByAccessPassword(cleanNext);
       if (dup && dup.id !== existing.id) {
-        throw new Error(
-          `Ya existe otro evento ("${dup.titulo}") con esa contraseña.`
-        );
+        throw new Error(`Ya existe otro evento ("${dup.titulo}") con esa contraseña.`);
       }
       nextStoredPassword = encryptAtRest(cleanNext);
     } else {
@@ -730,13 +1439,16 @@ export async function updateEventBySlug(
   }
 
   await db.execute({
-    sql: `UPDATE events SET titulo = ?, fecha = ?, event_date = ?, ubicacion = ?, access_password = ? WHERE id = ?`,
+    sql: `UPDATE events
+          SET titulo = ?, fecha = ?, event_date = ?, ubicacion = ?, access_password = ?, anti_passback_minutes = ?
+          WHERE id = ?`,
     args: [
       nextTitulo,
       nextFecha,
       nextEventDate,
       nextUbicacion,
       nextStoredPassword,
+      nextAntiPassback,
       existing.id,
     ],
   });
@@ -752,6 +1464,16 @@ export async function deleteEventBySlug(slug) {
 
   await db.batch(
     [
+      { sql: `DELETE FROM scan_logs WHERE event_id = ?`, args: [existing.id] },
+      { sql: `DELETE FROM attendee_extras WHERE event_id = ?`, args: [existing.id] },
+      { sql: `DELETE FROM multiday_checkins WHERE event_id = ?`, args: [existing.id] },
+      { sql: `DELETE FROM event_seats WHERE event_id = ?`, args: [existing.id] },
+      { sql: `DELETE FROM waitlist_entries WHERE event_id = ?`, args: [existing.id] },
+      { sql: `DELETE FROM promo_codes WHERE event_id = ?`, args: [existing.id] },
+      { sql: `DELETE FROM rrpp_promoters WHERE event_id = ?`, args: [existing.id] },
+      { sql: `DELETE FROM ticket_modalities WHERE event_id = ?`, args: [existing.id] },
+      { sql: `DELETE FROM capacity_alerts_log WHERE event_id = ?`, args: [existing.id] },
+      { sql: `DELETE FROM blacklist_entries WHERE event_id = ?`, args: [existing.id] },
       { sql: `DELETE FROM attendees WHERE event_id = ?`, args: [existing.id] },
       { sql: `DELETE FROM events WHERE id = ?`, args: [existing.id] },
     ],
@@ -762,6 +1484,12 @@ export async function deleteEventBySlug(slug) {
 }
 
 // --- ASISTENTES POR EVENTO ---
+
+const ATTENDEE_SELECT_COLS = `
+  id, event_id, nombre, apellidos, email, dni, telefono, tipo_entrada, etiquetas,
+  codigo_unico, qr_token, ha_entrado, hora_entrada, entered_at_ts, last_scan_ts,
+  revoked, revoked_reason
+`;
 
 export async function getStats(eventId) {
   await ensureSchema();
@@ -787,7 +1515,7 @@ export async function getAllAttendees(eventId) {
   await ensureSchema();
   const db = getDb();
   const result = await db.execute({
-    sql: `SELECT id, event_id, nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada
+    sql: `SELECT ${ATTENDEE_SELECT_COLS}
           FROM attendees
           WHERE event_id = ?
           ORDER BY id ASC`,
@@ -813,16 +1541,16 @@ export async function listAttendees(eventId, { search = '', status = 'all' } = {
   if (trimmed) {
     const like = `%${trimmed}%`;
     conditions.push(
-      `(nombre LIKE ? OR apellidos LIKE ? OR (nombre || ' ' || apellidos) LIKE ? OR codigo_unico LIKE ? OR email LIKE ? OR tipo_entrada LIKE ?)`
+      `(nombre LIKE ? OR apellidos LIKE ? OR (nombre || ' ' || apellidos) LIKE ? OR codigo_unico LIKE ? OR email LIKE ? OR dni LIKE ? OR tipo_entrada LIKE ? OR etiquetas LIKE ?)`
     );
-    args.push(like, like, like, like, like, like);
+    args.push(like, like, like, like, like, like, like, like);
   }
 
   const whereClause = `WHERE ${conditions.join(' AND ')}`;
 
   const [listResult, stats] = await Promise.all([
     db.execute({
-      sql: `SELECT id, event_id, nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada
+      sql: `SELECT ${ATTENDEE_SELECT_COLS}
             FROM attendees
             ${whereClause}
             ORDER BY id ASC`,
@@ -835,6 +1563,32 @@ export async function listAttendees(eventId, { search = '', status = 'all' } = {
     attendees: listResult.rows.map(mapAttendeeRow),
     stats,
   };
+}
+
+export async function searchAttendeesForDoor(eventId, query = '') {
+  await ensureSchema();
+  const db = getDb();
+  const trimmed = String(query || '').trim();
+  if (!trimmed) return [];
+
+  const like = `%${trimmed}%`;
+  const res = await db.execute({
+    sql: `SELECT ${ATTENDEE_SELECT_COLS}
+          FROM attendees
+          WHERE event_id = ?
+            AND (
+              nombre LIKE ?
+              OR apellidos LIKE ?
+              OR (nombre || ' ' || apellidos) LIKE ?
+              OR email LIKE ?
+              OR dni LIKE ?
+              OR codigo_unico LIKE ?
+            )
+          ORDER BY ha_entrado ASC, nombre ASC
+          LIMIT 25`,
+    args: [Number(eventId), like, like, like, like, like, like],
+  });
+  return res.rows.map(mapAttendeeRow);
 }
 
 export async function importAttendees(eventId, rows, mode = 'merge') {
@@ -876,7 +1630,10 @@ export async function importAttendees(eventId, rows, mode = 'merge') {
     const nombre = String(row.nombre ?? '').trim();
     const apellidos = String(row.apellidos ?? '').trim();
     const email = String(row.email ?? '').trim();
-    const tipoEntrada = String(row.tipo_entrada ?? '').trim();
+    const dni = String(row.dni ?? '').trim().toUpperCase();
+    const telefono = String(row.telefono ?? '').trim();
+    const tipoEntrada = String(row.tipo_entrada ?? '').trim() || 'Familia';
+    const etiquetasJson = JSON.stringify(normalizeTagsArray(row.etiquetas));
     let codigoUnico = String(row.codigo_unico ?? '').trim();
     const haEntrado = normalizeHaEntrado(row.ha_entrado);
     const horaEntrada = haEntrado === 'SÍ' ? String(row.hora_entrada ?? '').trim() : '';
@@ -898,17 +1655,36 @@ export async function importAttendees(eventId, rows, mode = 'merge') {
       inserted++;
     }
 
+    const qrToken = signQrPayload(eid, codigoUnico, 1);
+
     statements.push({
-      sql: `INSERT INTO attendees (event_id, nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      sql: `INSERT INTO attendees (event_id, nombre, apellidos, email, dni, telefono, tipo_entrada, etiquetas, codigo_unico, qr_token, ha_entrado, hora_entrada)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(event_id, codigo_unico) DO UPDATE SET
               nombre = excluded.nombre,
               apellidos = excluded.apellidos,
               email = excluded.email,
+              dni = CASE WHEN excluded.dni != '' THEN excluded.dni ELSE attendees.dni END,
+              telefono = CASE WHEN excluded.telefono != '' THEN excluded.telefono ELSE attendees.telefono END,
               tipo_entrada = excluded.tipo_entrada,
+              etiquetas = CASE WHEN excluded.etiquetas != '[]' THEN excluded.etiquetas ELSE attendees.etiquetas END,
+              qr_token = excluded.qr_token,
               ha_entrado = excluded.ha_entrado,
               hora_entrada = excluded.hora_entrada`,
-      args: [eid, nombre, apellidos, email, tipoEntrada, codigoUnico, haEntrado, horaEntrada],
+      args: [
+        eid,
+        nombre,
+        apellidos,
+        email,
+        dni,
+        telefono,
+        tipoEntrada,
+        etiquetasJson,
+        codigoUnico,
+        qrToken,
+        haEntrado,
+        horaEntrada,
+      ],
     });
   }
 
@@ -932,7 +1708,16 @@ export async function importAttendees(eventId, rows, mode = 'merge') {
 
 export async function createAttendee(
   eventId,
-  { nombre = '', apellidos = '', email = '', tipo_entrada = '', codigo_unico = '' }
+  {
+    nombre = '',
+    apellidos = '',
+    email = '',
+    dni = '',
+    telefono = '',
+    tipo_entrada = '',
+    etiquetas = [],
+    codigo_unico = '',
+  }
 ) {
   await ensureSchema();
   const db = getDb();
@@ -941,7 +1726,10 @@ export async function createAttendee(
   const cleanNombre = String(nombre).trim();
   const cleanApellidos = String(apellidos).trim();
   const cleanEmail = String(email).trim();
+  const cleanDni = String(dni).trim().toUpperCase();
+  const cleanTelefono = String(telefono).trim();
   const cleanTipo = String(tipo_entrada).trim() || 'Familia';
+  const cleanTagsJson = JSON.stringify(normalizeTagsArray(etiquetas));
   let cleanCode = String(codigo_unico).trim();
 
   if (!cleanNombre) {
@@ -968,18 +1756,29 @@ export async function createAttendee(
     cleanCode = generateUniqueCode(usedCodes);
   }
 
+  const qrToken = signQrPayload(eid, cleanCode, 1);
+
   const insertRes = await db.execute({
-    sql: `INSERT INTO attendees (event_id, nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada)
-          VALUES (?, ?, ?, ?, ?, ?, 'NO', '')`,
-    args: [eid, cleanNombre, cleanApellidos, cleanEmail, cleanTipo, cleanCode],
+    sql: `INSERT INTO attendees (event_id, nombre, apellidos, email, dni, telefono, tipo_entrada, etiquetas, codigo_unico, qr_token, ha_entrado, hora_entrada)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NO', '')`,
+    args: [
+      eid,
+      cleanNombre,
+      cleanApellidos,
+      cleanEmail,
+      cleanDni,
+      cleanTelefono,
+      cleanTipo,
+      cleanTagsJson,
+      cleanCode,
+      qrToken,
+    ],
   });
 
   const newId = Number(insertRes.lastInsertRowid);
   const [attendeeRes, stats] = await Promise.all([
     db.execute({
-      sql: `SELECT id, event_id, nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada
-            FROM attendees
-            WHERE id = ?`,
+      sql: `SELECT ${ATTENDEE_SELECT_COLS} FROM attendees WHERE id = ?`,
       args: [newId],
     }),
     getStats(eid),
@@ -991,59 +1790,215 @@ export async function createAttendee(
   };
 }
 
-export async function validateAndCheckIn(eventId, rawCode) {
+async function logScanEvent(db, {
+  eventId,
+  attendeeId = null,
+  codigoUnico = '',
+  clientOpId = null,
+  action,
+  extraName = '',
+  offline = false,
+  deviceId = '',
+  scannedAtTs = Date.now(),
+}) {
+  try {
+    await db.execute({
+      sql: `INSERT OR IGNORE INTO scan_logs (event_id, attendee_id, codigo_unico, client_op_id, action, extra_name, offline, device_id, scanned_at_ts)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      args: [
+        Number(eventId),
+        attendeeId !== null ? Number(attendeeId) : null,
+        String(codigoUnico || ''),
+        clientOpId ? String(clientOpId) : null,
+        String(action),
+        String(extraName || ''),
+        offline ? 1 : 0,
+        String(deviceId || ''),
+        Number(scannedAtTs || Date.now()),
+      ],
+    });
+  } catch {
+    // Non-blocking audit log
+  }
+}
+
+export async function validateAndCheckIn(
+  eventId,
+  rawInput,
+  {
+    inspectOnly = false,
+    deviceId = '',
+    clientOpId = null,
+    scannedAtTs = null,
+    offline = false,
+    antiPassbackMinutes = 0,
+  } = {}
+) {
   await ensureSchema();
   const db = getDb();
   const eid = Number(eventId);
+  const nowTs = Number.isFinite(scannedAtTs) && scannedAtTs > 0 ? Number(scannedAtTs) : Date.now();
 
-  const code = String(rawCode ?? '').trim();
-  if (!code) {
+  const parsed = parseAndVerifyQrInput(rawInput, eid);
+
+  if (!parsed.valid) {
+    const status = parsed.signed ? 'INVALID_SIGNATURE' : 'NOT_FOUND';
+    await logScanEvent(db, {
+      eventId: eid,
+      codigoUnico: parsed.code || String(rawInput || '').slice(0, 40),
+      clientOpId,
+      action: status === 'INVALID_SIGNATURE' ? 'DENIED_INVALID_SIG' : 'DENIED_NOT_FOUND',
+      offline,
+      deviceId,
+      scannedAtTs: nowTs,
+    });
     return {
-      status: 'NOT_FOUND',
-      code: '',
+      status,
+      reason: parsed.reason,
+      signed: parsed.signed,
+      code: parsed.code || String(rawInput || '').trim(),
       stats: await getStats(eid),
     };
   }
 
   const foundRes = await db.execute({
-    sql: `SELECT id, event_id, nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada
+    sql: `SELECT ${ATTENDEE_SELECT_COLS}
           FROM attendees
           WHERE event_id = ? AND UPPER(TRIM(codigo_unico)) = UPPER(TRIM(?))`,
-    args: [eid, code],
+    args: [eid, parsed.code],
   });
 
   if (foundRes.rows.length === 0) {
+    await logScanEvent(db, {
+      eventId: eid,
+      codigoUnico: parsed.code,
+      clientOpId,
+      action: 'DENIED_NOT_FOUND',
+      offline,
+      deviceId,
+      scannedAtTs: nowTs,
+    });
     return {
       status: 'NOT_FOUND',
-      code,
+      signed: parsed.signed,
+      code: parsed.code,
       stats: await getStats(eid),
     };
   }
 
   const attendee = mapAttendeeRow(foundRes.rows[0]);
 
-  if (attendee.ha_entrado === 'SÍ') {
+  // Modo consulta sin quemar la entrada
+  if (inspectOnly) {
+    await logScanEvent(db, {
+      eventId: eid,
+      attendeeId: attendee.id,
+      codigoUnico: attendee.codigo_unico,
+      clientOpId,
+      action: 'INSPECT',
+      offline,
+      deviceId,
+      scannedAtTs: nowTs,
+    });
     return {
-      status: 'ALREADY_USED',
+      status: 'INSPECT',
+      signed: parsed.signed,
+      code: attendee.codigo_unico,
+      attendee,
+      minutes_ago: computeMinutesAgo(attendee.entered_at_ts, nowTs),
+      stats: await getStats(eid),
+    };
+  }
+
+  // Entrada anulada / revocada
+  if (attendee.revoked) {
+    await logScanEvent(db, {
+      eventId: eid,
+      attendeeId: attendee.id,
+      codigoUnico: attendee.codigo_unico,
+      clientOpId,
+      action: 'DENIED_REVOKED',
+      offline,
+      deviceId,
+      scannedAtTs: nowTs,
+    });
+    return {
+      status: 'REVOKED',
+      signed: parsed.signed,
       code: attendee.codigo_unico,
       attendee,
       stats: await getStats(eid),
     };
   }
 
-  const horaEntrada = getCurrentTimeHHMMSS();
+  // Control Anti-passback configurable (en minutos)
+  const apMinutes = Number(antiPassbackMinutes || 0);
+  if (apMinutes > 0 && attendee.last_scan_ts) {
+    const windowMs = apMinutes * 60 * 1000;
+    const elapsedMs = nowTs - attendee.last_scan_ts;
+    if (elapsedMs >= 0 && elapsedMs < windowMs) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((windowMs - elapsedMs) / 1000));
+      await logScanEvent(db, {
+        eventId: eid,
+        attendeeId: attendee.id,
+        codigoUnico: attendee.codigo_unico,
+        clientOpId,
+        action: 'DENIED_ANTIPASSBACK',
+        offline,
+        deviceId,
+        scannedAtTs: nowTs,
+      });
+      return {
+        status: 'ANTI_PASSBACK',
+        signed: parsed.signed,
+        code: attendee.codigo_unico,
+        attendee,
+        minutes_ago: computeMinutesAgo(attendee.entered_at_ts || attendee.last_scan_ts, nowTs),
+        retry_after_seconds: retryAfterSeconds,
+        anti_passback_minutes: apMinutes,
+        stats: await getStats(eid),
+      };
+    }
+  }
+
+  // Ya usada anteriormente (trazabilidad con hora exacta + hace X minutos)
+  if (attendee.ha_entrado === 'SÍ') {
+    await db.execute({
+      sql: `UPDATE attendees SET last_scan_ts = ? WHERE id = ?`,
+      args: [nowTs, attendee.id],
+    });
+    await logScanEvent(db, {
+      eventId: eid,
+      attendeeId: attendee.id,
+      codigoUnico: attendee.codigo_unico,
+      clientOpId,
+      action: 'DENIED_DUPLICATE',
+      offline,
+      deviceId,
+      scannedAtTs: nowTs,
+    });
+    return {
+      status: 'ALREADY_USED',
+      signed: parsed.signed,
+      code: attendee.codigo_unico,
+      attendee,
+      minutes_ago: computeMinutesAgo(attendee.entered_at_ts, nowTs),
+      stats: await getStats(eid),
+    };
+  }
+
+  // Marcar entrada válida
+  const horaEntrada = getCurrentTimeHHMMSS(new Date(nowTs));
   const updateRes = await db.execute({
     sql: `UPDATE attendees
-          SET ha_entrado = 'SÍ', hora_entrada = ?
+          SET ha_entrado = 'SÍ', hora_entrada = ?, entered_at_ts = ?, last_scan_ts = ?
           WHERE id = ? AND event_id = ? AND ha_entrado != 'SÍ'`,
-    args: [horaEntrada, attendee.id, eid],
+    args: [horaEntrada, nowTs, nowTs, attendee.id, eid],
   });
 
   const [latestRes, stats] = await Promise.all([
     db.execute({
-      sql: `SELECT id, event_id, nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada
-            FROM attendees
-            WHERE id = ?`,
+      sql: `SELECT ${ATTENDEE_SELECT_COLS} FROM attendees WHERE id = ?`,
       args: [attendee.id],
     }),
     getStats(eid),
@@ -1052,19 +2007,199 @@ export async function validateAndCheckIn(eventId, rawCode) {
   const latest = mapAttendeeRow(latestRes.rows[0]);
 
   if (updateRes.rowsAffected === 0) {
+    await logScanEvent(db, {
+      eventId: eid,
+      attendeeId: latest.id,
+      codigoUnico: latest.codigo_unico,
+      clientOpId,
+      action: 'DENIED_DUPLICATE',
+      offline,
+      deviceId,
+      scannedAtTs: nowTs,
+    });
     return {
       status: 'ALREADY_USED',
+      signed: parsed.signed,
       code: latest.codigo_unico,
       attendee: latest,
+      minutes_ago: computeMinutesAgo(latest.entered_at_ts, nowTs),
       stats,
     };
   }
 
+  await logScanEvent(db, {
+    eventId: eid,
+    attendeeId: latest.id,
+    codigoUnico: latest.codigo_unico,
+    clientOpId,
+    action: 'ENTRY',
+    offline,
+    deviceId,
+    scannedAtTs: nowTs,
+  });
+
   return {
     status: 'ALLOWED',
+    signed: parsed.signed,
     code: latest.codigo_unico,
     attendee: latest,
+    minutes_ago: 0,
     stats,
+  };
+}
+
+/** Paquete completo para caché offline cifrada en el dispositivo de puerta */
+export async function getOfflineEventBundle(event) {
+  await ensureSchema();
+  const attendees = await getAllAttendees(event.id);
+  const stats = await getStats(event.id);
+
+  return {
+    event: {
+      id: event.id,
+      slug: event.slug,
+      titulo: event.titulo,
+      fecha: event.fecha,
+      ubicacion: event.ubicacion,
+      anti_passback_minutes: event.anti_passback_minutes || 0,
+    },
+    publicKeyJwk: getPublicSigningJwk(),
+    downloadedAt: Date.now(),
+    stats,
+    attendees,
+  };
+}
+
+/** Sincronización idempotente de escaneos realizados en modo offline */
+export async function syncOfflineOperations(event, operations = []) {
+  await ensureSchema();
+  const db = getDb();
+  const eid = Number(event.id);
+
+  const summary = {
+    processed: 0,
+    applied: 0,
+    skippedDuplicates: 0,
+    conflicts: [],
+  };
+
+  const sorted = [...operations].sort(
+    (a, b) => Number(a.scanned_at_ts || 0) - Number(b.scanned_at_ts || 0)
+  );
+
+  for (const op of sorted) {
+    summary.processed++;
+    const clientOpId = String(op.client_op_id || '').trim();
+    const codigoUnico = String(op.codigo_unico || '').trim().toUpperCase();
+    const scannedAtTs = Number(op.scanned_at_ts) || Date.now();
+    const deviceId = String(op.device_id || 'offline-device');
+
+    if (!codigoUnico) continue;
+
+    // Idempotencia por client_op_id
+    if (clientOpId) {
+      const seen = await db.execute({
+        sql: `SELECT id FROM scan_logs WHERE client_op_id = ? LIMIT 1`,
+        args: [clientOpId],
+      });
+      if (seen.rows.length > 0) {
+        summary.skippedDuplicates++;
+        continue;
+      }
+    }
+
+    const foundRes = await db.execute({
+      sql: `SELECT ${ATTENDEE_SELECT_COLS}
+            FROM attendees
+            WHERE event_id = ? AND UPPER(TRIM(codigo_unico)) = ?`,
+      args: [eid, codigoUnico],
+    });
+
+    if (foundRes.rows.length === 0) {
+      summary.conflicts.push({
+        codigo_unico: codigoUnico,
+        reason: 'NOT_FOUND',
+        message: `El código ${codigoUnico} ya no existe en la lista del servidor.`,
+      });
+      continue;
+    }
+
+    const att = mapAttendeeRow(foundRes.rows[0]);
+
+    if (att.revoked) {
+      await logScanEvent(db, {
+        eventId: eid,
+        attendeeId: att.id,
+        codigoUnico: att.codigo_unico,
+        clientOpId,
+        action: 'DENIED_REVOKED',
+        offline: true,
+        deviceId,
+        scannedAtTs,
+      });
+      summary.conflicts.push({
+        codigo_unico: att.codigo_unico,
+        attendee: `${att.nombre} ${att.apellidos}`.trim(),
+        reason: 'REVOKED',
+        message: 'La entrada fue anulada en el servidor mientras el lector estaba offline.',
+      });
+      continue;
+    }
+
+    const horaOffline = getCurrentTimeHHMMSS(new Date(scannedAtTs));
+
+    if (att.ha_entrado === 'SÍ') {
+      // Conflicto de doble entrada entre dispositivos: gana la primera hora cronológica
+      if (att.entered_at_ts && scannedAtTs < att.entered_at_ts) {
+        await db.execute({
+          sql: `UPDATE attendees SET hora_entrada = ?, entered_at_ts = ?, last_scan_ts = MAX(COALESCE(last_scan_ts, 0), ?) WHERE id = ?`,
+          args: [horaOffline, scannedAtTs, scannedAtTs, att.id],
+        });
+      }
+      await logScanEvent(db, {
+        eventId: eid,
+        attendeeId: att.id,
+        codigoUnico: att.codigo_unico,
+        clientOpId,
+        action: 'DENIED_DUPLICATE',
+        offline: true,
+        deviceId,
+        scannedAtTs,
+      });
+      summary.conflicts.push({
+        codigo_unico: att.codigo_unico,
+        attendee: `${att.nombre} ${att.apellidos}`.trim(),
+        reason: 'DUPLICATE_CONFLICT',
+        message: `Entrada validada en otro dispositivo a las ${att.hora_entrada} y también offline a las ${horaOffline}.`,
+      });
+      continue;
+    }
+
+    await db.execute({
+      sql: `UPDATE attendees
+            SET ha_entrado = 'SÍ', hora_entrada = ?, entered_at_ts = ?, last_scan_ts = ?
+            WHERE id = ? AND event_id = ?`,
+      args: [horaOffline, scannedAtTs, scannedAtTs, att.id, eid],
+    });
+
+    await logScanEvent(db, {
+      eventId: eid,
+      attendeeId: att.id,
+      codigoUnico: att.codigo_unico,
+      clientOpId,
+      action: 'ENTRY',
+      offline: true,
+      deviceId,
+      scannedAtTs,
+    });
+
+    summary.applied++;
+  }
+
+  return {
+    ok: true,
+    summary,
+    stats: await getStats(eid),
   };
 }
 
@@ -1079,9 +2214,7 @@ export async function toggleAttendeeStatus(eventId, id) {
   }
 
   const existingRes = await db.execute({
-    sql: `SELECT id, event_id, nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada
-          FROM attendees
-          WHERE id = ? AND event_id = ?`,
+    sql: `SELECT ${ATTENDEE_SELECT_COLS} FROM attendees WHERE id = ? AND event_id = ?`,
     args: [attendeeId, eid],
   });
 
@@ -1092,20 +2225,20 @@ export async function toggleAttendeeStatus(eventId, id) {
   const existing = mapAttendeeRow(existingRes.rows[0]);
   const currentlyEntered = existing.ha_entrado === 'SÍ';
   const nextStatus = currentlyEntered ? 'NO' : 'SÍ';
-  const nextHora = currentlyEntered ? '' : getCurrentTimeHHMMSS();
+  const nowTs = Date.now();
+  const nextHora = currentlyEntered ? '' : getCurrentTimeHHMMSS(new Date(nowTs));
+  const nextTs = currentlyEntered ? null : nowTs;
 
   await db.execute({
     sql: `UPDATE attendees
-          SET ha_entrado = ?, hora_entrada = ?
+          SET ha_entrado = ?, hora_entrada = ?, entered_at_ts = ?, last_scan_ts = ?
           WHERE id = ? AND event_id = ?`,
-    args: [nextStatus, nextHora, attendeeId, eid],
+    args: [nextStatus, nextHora, nextTs, nextTs, attendeeId, eid],
   });
 
   const [updatedRes, stats] = await Promise.all([
     db.execute({
-      sql: `SELECT id, event_id, nombre, apellidos, email, tipo_entrada, codigo_unico, ha_entrado, hora_entrada
-            FROM attendees
-            WHERE id = ?`,
+      sql: `SELECT ${ATTENDEE_SELECT_COLS} FROM attendees WHERE id = ?`,
       args: [attendeeId],
     }),
     getStats(eid),
@@ -1121,7 +2254,15 @@ export async function clearAllAttendees(eventId) {
   await ensureSchema();
   const db = getDb();
   const eid = Number(eventId);
-  await db.execute({ sql: 'DELETE FROM attendees WHERE event_id = ?', args: [eid] });
+  await db.batch(
+    [
+      { sql: 'DELETE FROM scan_logs WHERE event_id = ?', args: [eid] },
+      { sql: 'DELETE FROM attendee_extras WHERE event_id = ?', args: [eid] },
+      { sql: 'DELETE FROM multiday_checkins WHERE event_id = ?', args: [eid] },
+      { sql: 'DELETE FROM attendees WHERE event_id = ?', args: [eid] },
+    ],
+    'write'
+  );
   return { stats: await getStats(eid) };
 }
 
@@ -1291,7 +2432,6 @@ export async function verifyEmailWithToken(rawToken) {
   };
 }
 
-/** Alternativa segura de verificación: demostrar posesión de un Código Único asignado a ese correo */
 export async function verifyEmailWithTicketCode(userId, rawEmail, rawCode) {
   await ensureSchema();
   const db = getDb();
@@ -1360,7 +2500,6 @@ export async function deleteUserByEmail(rawEmail) {
   return true;
 }
 
-/** Derecho de supresión (Art. 17 RGPD): borra cuenta, tokens y entradas asociadas al usuario */
 export async function deleteUserAccountAndData(userId, rawEmail, currentPassword) {
   await ensureSchema();
   const db = getDb();
@@ -1376,8 +2515,6 @@ export async function deleteUserAccountAndData(userId, rawEmail, currentPassword
   }
 
   let deletedTickets = 0;
-  // Solo borrar filas de attendees si el usuario verificó la propiedad del correo
-  // (evita que un atacante sin verificar correo borre entradas ajenas)
   const statements = [
     { sql: `DELETE FROM password_reset_tokens WHERE user_id = ?`, args: [user.id] },
     { sql: `DELETE FROM email_verification_tokens WHERE user_id = ?`, args: [user.id] },
@@ -1390,6 +2527,10 @@ export async function deleteUserAccountAndData(userId, rawEmail, currentPassword
       args: [email],
     });
     deletedTickets = Number(countRes.rows[0]?.cnt || 0);
+    statements.push({
+      sql: `DELETE FROM waitlist_entries WHERE LOWER(TRIM(email)) = ?`,
+      args: [email],
+    });
     statements.push({
       sql: `DELETE FROM attendees WHERE LOWER(TRIM(email)) = ?`,
       args: [email],
@@ -1405,7 +2546,6 @@ export async function deleteUserAccountAndData(userId, rawEmail, currentPassword
   };
 }
 
-/** Derecho de acceso y portabilidad (Arts. 15 y 20 RGPD): exporta copia JSON de datos del usuario */
 export async function exportUserPersonalData(userId, rawEmail) {
   await ensureSchema();
   const user = await findUserById(userId);
@@ -1536,7 +2676,6 @@ export async function getUserTicketsByEmail(rawEmail, isVerified = true) {
   const email = normalizeEmail(rawEmail);
   const today = getTodayIsoDate();
 
-  // Seguridad anti-suplantación: nunca devolver datos personales ni QR si el correo no está verificado
   if (!isVerified) {
     return {
       email,
@@ -1563,18 +2702,25 @@ export async function getUserTicketsByEmail(rawEmail, isVerified = true) {
           a.nombre,
           a.apellidos,
           a.email,
+          a.dni,
+          a.telefono,
           a.tipo_entrada,
+          a.etiquetas,
           a.codigo_unico,
+          a.qr_token,
           a.ha_entrado,
           a.hora_entrada,
+          a.revoked,
           e.slug AS event_slug,
           e.titulo AS event_titulo,
           e.fecha AS event_fecha,
           e.event_date AS event_date,
           e.ubicacion AS event_ubicacion,
-          e.logo_data_url AS event_logo_data_url
+          e.logo_data_url AS event_logo_data_url,
+          m.logo_data_url AS manager_logo_data_url
         FROM attendees a
         INNER JOIN events e ON e.id = a.event_id
+        LEFT JOIN managers m ON m.id = e.owner_manager_id
         WHERE LOWER(TRIM(a.email)) = ?
         ORDER BY a.id ASC
       `,
@@ -1593,28 +2739,40 @@ export async function getUserTicketsByEmail(rawEmail, isVerified = true) {
     const resolvedDate = resolveEventIsoDate(row.event_date, row.event_fecha);
     const isExpired = Boolean(resolvedDate && resolvedDate < today);
     const isToday = Boolean(resolvedDate && resolvedDate === today);
+    const eventId = Number(row.event_id);
+    const codigoUnico = String(row.codigo_unico ?? '');
+    const qrToken = String(row.qr_token ?? '').trim() || signQrPayload(eventId, codigoUnico, 1);
 
     const ticket = {
       id: Number(row.id),
-      event_id: Number(row.event_id),
+      event_id: eventId,
       nombre: String(row.nombre ?? ''),
       apellidos: String(row.apellidos ?? ''),
       email: String(row.email ?? ''),
+      dni: String(row.dni ?? ''),
+      telefono: String(row.telefono ?? ''),
       tipo_entrada: String(row.tipo_entrada ?? '') || 'Familia',
-      codigo_unico: String(row.codigo_unico ?? ''),
+      etiquetas: normalizeTagsArray(row.etiquetas),
+      codigo_unico: codigoUnico,
+      qr_token: qrToken,
       ha_entrado: haEntrado,
       hora_entrada: String(row.hora_entrada ?? ''),
+      revoked: Number(row.revoked ?? 0) === 1,
       is_expired: isExpired,
       is_today: isToday,
       event: {
-        id: Number(row.event_id),
+        id: eventId,
         slug: String(row.event_slug ?? ''),
         titulo: String(row.event_titulo ?? ''),
         fecha: String(row.event_fecha ?? ''),
         event_date: String(row.event_date ?? ''),
         resolved_date: resolvedDate,
         ubicacion: String(row.event_ubicacion ?? ''),
-        logo_url: String(row.event_logo_data_url ?? '') || globalLogo || '',
+        logo_url:
+          String(row.event_logo_data_url ?? '') ||
+          String(row.manager_logo_data_url ?? '') ||
+          globalLogo ||
+          '',
       },
     };
 
@@ -1625,7 +2783,6 @@ export async function getUserTicketsByEmail(rawEmail, isVerified = true) {
     }
   }
 
-  // Próximas ordenadas por fecha ascendente (las más cercanas primero; sin fecha al final)
   upcoming.sort((a, b) => {
     const da = a.event.resolved_date || '9999-12-31';
     const dbDate = b.event.resolved_date || '9999-12-31';
@@ -1633,7 +2790,6 @@ export async function getUserTicketsByEmail(rawEmail, isVerified = true) {
     return a.id - b.id;
   });
 
-  // Caducadas ordenadas por fecha descendente (las más recientes primero)
   expired.sort((a, b) => {
     const da = a.event.resolved_date || '0000-01-01';
     const dbDate = b.event.resolved_date || '0000-01-01';
@@ -1674,7 +2830,9 @@ export async function getUserSingleTicket(rawEmail, attendeeId) {
           a.apellidos,
           a.email,
           a.tipo_entrada,
+          a.etiquetas,
           a.codigo_unico,
+          a.qr_token,
           a.ha_entrado,
           a.hora_entrada,
           e.slug AS event_slug,
@@ -1682,9 +2840,11 @@ export async function getUserSingleTicket(rawEmail, attendeeId) {
           e.fecha AS event_fecha,
           e.event_date AS event_date,
           e.ubicacion AS event_ubicacion,
-          e.logo_data_url AS event_logo_data_url
+          e.logo_data_url AS event_logo_data_url,
+          m.logo_data_url AS manager_logo_data_url
         FROM attendees a
         INNER JOIN events e ON e.id = a.event_id
+        LEFT JOIN managers m ON m.id = e.owner_manager_id
         WHERE a.id = ? AND LOWER(TRIM(a.email)) = ?
         LIMIT 1
       `,
@@ -1695,13 +2855,19 @@ export async function getUserSingleTicket(rawEmail, attendeeId) {
   const row = res.rows[0];
   if (!row) return null;
 
+  const eventId = Number(row.event_id);
+  const codigoUnico = String(row.codigo_unico ?? '');
+  const qrToken = String(row.qr_token ?? '').trim() || signQrPayload(eventId, codigoUnico, 1);
+
   return {
     id: Number(row.id),
     nombre: String(row.nombre ?? ''),
     apellidos: String(row.apellidos ?? ''),
     email: String(row.email ?? ''),
     tipo_entrada: String(row.tipo_entrada ?? '') || 'Familia',
-    codigo_unico: String(row.codigo_unico ?? ''),
+    etiquetas: normalizeTagsArray(row.etiquetas),
+    codigo_unico: codigoUnico,
+    qr_token: qrToken,
     ha_entrado: normalizeHaEntrado(row.ha_entrado),
     hora_entrada: String(row.hora_entrada ?? ''),
     event: {
@@ -1710,7 +2876,11 @@ export async function getUserSingleTicket(rawEmail, attendeeId) {
       fecha: String(row.event_fecha ?? ''),
       event_date: String(row.event_date ?? ''),
       ubicacion: String(row.event_ubicacion ?? ''),
-      logo_url: String(row.event_logo_data_url ?? '') || globalLogo || '',
+      logo_url:
+        String(row.event_logo_data_url ?? '') ||
+        String(row.manager_logo_data_url ?? '') ||
+        globalLogo ||
+        '',
     },
   };
 }

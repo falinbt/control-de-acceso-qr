@@ -3,6 +3,10 @@ import crypto from 'node:crypto';
 export const SESSION_COOKIE_NAME = 'acceso_qr_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 días
 
+export function getAppUsername() {
+  return process.env.APP_USERNAME?.trim() || 'admin';
+}
+
 export function getAppPassword() {
   const envPass = process.env.APP_PASSWORD?.trim();
   if (envPass) return envPass;
@@ -46,7 +50,6 @@ export function decryptAtRest(storedValue) {
   const raw = String(storedValue ?? '').trim();
   if (!raw) return '';
   if (!raw.startsWith('enc:v1:')) {
-    // Retrocompatibilidad con registros heredados anteriores al cifrado
     return raw;
   }
   try {
@@ -69,16 +72,25 @@ export function decryptAtRest(storedValue) {
   }
 }
 
-export function verifyPassword(candidate) {
-  const expected = Buffer.from(getAppPassword(), 'utf8');
-  const provided = Buffer.from(String(candidate ?? ''), 'utf8');
-  if (expected.length !== provided.length) {
-    return false;
-  }
+function timingSafeStringEqual(a, b) {
+  const expected = Buffer.from(String(a ?? ''), 'utf8');
+  const provided = Buffer.from(String(b ?? ''), 'utf8');
+  if (expected.length !== provided.length) return false;
   return crypto.timingSafeEqual(expected, provided);
 }
 
-/** Hash seguro con scrypt y salt aleatoria para contraseñas de usuarios asistentes */
+export function verifyPassword(candidate) {
+  return timingSafeStringEqual(getAppPassword(), candidate);
+}
+
+export function verifyAdminCredentials(username, password) {
+  const cleanUser = String(username ?? '').trim().toLowerCase();
+  const expectedUser = getAppUsername().toLowerCase();
+  if (!cleanUser) return false;
+  return timingSafeStringEqual(expectedUser, cleanUser) && verifyPassword(password);
+}
+
+/** Hash seguro con scrypt y salt aleatoria para contraseñas de usuarios y gestores */
 export function hashUserPassword(plainPassword) {
   const salt = crypto.randomBytes(16).toString('hex');
   const derived = crypto.scryptSync(String(plainPassword), salt, 64).toString('hex');
@@ -101,6 +113,7 @@ export function verifyUserPassword(plainPassword, storedHash) {
 /**
  * Crea un token firmado sin estado compatible con entornos serverless.
  * - Admin: { role: 'admin' }
+ * - Gestor autorizado: { role: 'manager', managerId, managerUsername, tokenVersion }
  * - Solo un evento: { role: 'event', eventId: number, eventSlug: string }
  * - Usuario asistente: { role: 'user', userId: number, userEmail: string }
  */
@@ -110,15 +123,20 @@ export function createSessionToken(claims = { role: 'admin' }) {
       ? 'event'
       : claims.role === 'user'
         ? 'user'
-        : 'admin';
+        : claims.role === 'manager'
+          ? 'manager'
+          : 'admin';
 
   const payloadObj = {
-    v: 2,
+    v: 3,
     role,
     eventId: role === 'event' ? Number(claims.eventId) : null,
     eventSlug: role === 'event' ? String(claims.eventSlug || '') : null,
     userId: role === 'user' ? Number(claims.userId) : null,
     userEmail: role === 'user' ? String(claims.userEmail || '').toLowerCase() : null,
+    managerId: role === 'manager' ? Number(claims.managerId) : null,
+    managerUsername: role === 'manager' ? String(claims.managerUsername || '').toLowerCase() : null,
+    tokenVersion: role === 'manager' ? Number(claims.tokenVersion ?? 1) : null,
     exp: Date.now() + SESSION_TTL_MS,
   };
 
@@ -149,7 +167,7 @@ export function verifySessionToken(token) {
 
   try {
     const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-    if (!parsed || parsed.v !== 2) return null;
+    if (!parsed || (parsed.v !== 2 && parsed.v !== 3)) return null;
     if (!Number.isFinite(parsed.exp) || Date.now() > parsed.exp) return null;
 
     if (parsed.role === 'admin') {
@@ -159,6 +177,25 @@ export function verifySessionToken(token) {
         eventSlug: null,
         userId: null,
         userEmail: null,
+        managerId: null,
+        managerUsername: getAppUsername(),
+        tokenVersion: null,
+      };
+    }
+    if (
+      parsed.role === 'manager' &&
+      Number.isInteger(parsed.managerId) &&
+      parsed.managerUsername
+    ) {
+      return {
+        role: 'manager',
+        eventId: null,
+        eventSlug: null,
+        userId: null,
+        userEmail: null,
+        managerId: parsed.managerId,
+        managerUsername: String(parsed.managerUsername).toLowerCase(),
+        tokenVersion: Number(parsed.tokenVersion ?? 1),
       };
     }
     if (parsed.role === 'event' && Number.isInteger(parsed.eventId) && parsed.eventSlug) {
@@ -168,6 +205,9 @@ export function verifySessionToken(token) {
         eventSlug: String(parsed.eventSlug),
         userId: null,
         userEmail: null,
+        managerId: null,
+        managerUsername: null,
+        tokenVersion: null,
       };
     }
     if (parsed.role === 'user' && Number.isInteger(parsed.userId) && parsed.userEmail) {
@@ -177,6 +217,9 @@ export function verifySessionToken(token) {
         eventSlug: null,
         userId: parsed.userId,
         userEmail: String(parsed.userEmail).toLowerCase(),
+        managerId: null,
+        managerUsername: null,
+        tokenVersion: null,
       };
     }
     return null;
@@ -225,6 +268,12 @@ export function getSessionFromRequest(req) {
 export function canAccessEvent(session, event) {
   if (!session || !event) return false;
   if (session.role === 'admin') return true;
+  if (session.role === 'manager') {
+    return (
+      Number.isInteger(session.managerId) &&
+      Number(event.owner_manager_id) === Number(session.managerId)
+    );
+  }
   return (
     session.role === 'event' &&
     Number(session.eventId) === Number(event.id) &&
@@ -253,32 +302,34 @@ export function buildSessionCookieHeader(req, token, clear = false) {
   return attrs.join('; ');
 }
 
-export function requireAuth(req, res, next) {
-  const session = getSessionFromRequest(req);
-  if (session) {
-    req.session = session;
-    next();
-    return;
-  }
-  res.status(401).json({
-    error: 'Acceso restringido. Inicia sesión para continuar.',
-    code: 'UNAUTHORIZED',
-  });
-}
-
 export function requireAdmin(req, res, next) {
   if (req.session?.role === 'admin') {
     next();
     return;
   }
   res.status(403).json({
-    error: 'Solo el administrador puede realizar esta acción.',
+    error: 'Solo el administrador principal puede realizar esta acción.',
+    code: 'FORBIDDEN',
+  });
+}
+
+export function requireOrganizer(req, res, next) {
+  if (req.session?.role === 'admin' || req.session?.role === 'manager') {
+    next();
+    return;
+  }
+  res.status(403).json({
+    error: 'Solo administradores o gestores autorizados pueden realizar esta acción.',
     code: 'FORBIDDEN',
   });
 }
 
 export function requireStaff(req, res, next) {
-  if (req.session?.role === 'admin' || req.session?.role === 'event') {
+  if (
+    req.session?.role === 'admin' ||
+    req.session?.role === 'manager' ||
+    req.session?.role === 'event'
+  ) {
     next();
     return;
   }
@@ -329,7 +380,6 @@ export function createRateLimiter({ windowMs = 15 * 60 * 1000, max = 15, scope =
     timestamps.push(now);
     rateBuckets.set(key, timestamps);
 
-    // Limpieza ocasional para evitar crecimiento indefinido
     if (rateBuckets.size > 2000) {
       for (const [k, list] of rateBuckets.entries()) {
         if (list.every((t) => t <= cutoff)) {

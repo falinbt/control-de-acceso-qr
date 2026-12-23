@@ -14,13 +14,26 @@ import {
   Copy,
   Check,
   RotateCcw,
+  Tag,
+  ShieldAlert,
+  Save,
 } from 'lucide-react';
-import type { Attendee, Stats, StatusFilter } from '../types';
-import { uploadExcelFile, createAttendee, toggleAttendee, clearAttendees } from '../api';
+import type { Attendee, CustomTag, EventItem, Stats, StatusFilter } from '../types';
+import {
+  uploadExcelFile,
+  createAttendee,
+  toggleAttendee,
+  clearAttendees,
+  updateEvent,
+} from '../api';
+import { getTagToneClasses, TagsManagerSection } from './TagsManagerSection';
 
 interface GestionTabProps {
   eventSlug: string;
+  currentEvent: EventItem | null;
   attendees: Attendee[];
+  customTags: CustomTag[];
+  canManageTags: boolean;
   stats: Stats;
   search: string;
   statusFilter: StatusFilter;
@@ -28,13 +41,18 @@ interface GestionTabProps {
   onSearchChange: (value: string) => void;
   onStatusFilterChange: (value: StatusFilter) => void;
   onDataChanged: () => Promise<void>;
+  onTagsChanged: () => Promise<void>;
+  onEventUpdated: (event: EventItem) => void;
 }
 
-const PRESET_TICKET_TYPES = ['Familia', 'Jefe', 'Jefa', 'Rover'] as const;
+const PRESET_TICKET_TYPES = ['Familia', 'Personal'] as const;
 
 export const GestionTab: React.FC<GestionTabProps> = ({
   eventSlug,
+  currentEvent,
   attendees,
+  customTags,
+  canManageTags,
   stats,
   search,
   statusFilter,
@@ -42,6 +60,8 @@ export const GestionTab: React.FC<GestionTabProps> = ({
   onSearchChange,
   onStatusFilterChange,
   onDataChanged,
+  onTagsChanged,
+  onEventUpdated,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
@@ -55,15 +75,26 @@ export const GestionTab: React.FC<GestionTabProps> = ({
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [showClearModal, setShowClearModal] = useState(false);
   const [clearing, setClearing] = useState(false);
+  const [showTagsManager, setShowTagsManager] = useState(false);
+
+  // Control Anti-passback configurable por evento
+  const [antiPassbackValue, setAntiPassbackValue] = useState<string>(
+    String(currentEvent?.anti_passback_minutes ?? 0)
+  );
+  const [savingAp, setSavingAp] = useState(false);
+  const [savedAp, setSavedAp] = useState(false);
 
   // Estado del formulario de alta manual
   const nombreInputRef = useRef<HTMLInputElement>(null);
   const customTipoInputRef = useRef<HTMLInputElement>(null);
   const [isCustomTipo, setIsCustomTipo] = useState(false);
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [manualForm, setManualForm] = useState({
     nombre: '',
     apellidos: '',
     email: '',
+    dni: '',
+    telefono: '',
     tipo_entrada: 'Familia',
     codigo_unico: '',
   });
@@ -75,6 +106,40 @@ export const GestionTab: React.FC<GestionTabProps> = ({
 
   const progressPercent =
     stats.total > 0 ? Math.round((stats.entered / stats.total) * 100) : 0;
+
+  const tagToneMap = new Map<string, string>();
+  for (const t of customTags) {
+    tagToneMap.set(t.nombre.toUpperCase(), t.tone);
+  }
+
+  function toggleSelectedTag(tagName: string) {
+    const upper = tagName.toUpperCase();
+    setSelectedTags((prev) =>
+      prev.includes(upper) ? prev.filter((item) => item !== upper) : [...prev, upper]
+    );
+  }
+
+  async function handleSaveAntiPassback() {
+    if (!currentEvent) return;
+    setSavingAp(true);
+    setSavedAp(false);
+    try {
+      const minutes = Math.max(0, Math.min(1440, Number.parseInt(antiPassbackValue, 10) || 0));
+      const res = await updateEvent(eventSlug, {
+        titulo: currentEvent.titulo,
+        fecha: currentEvent.fecha,
+        event_date: currentEvent.event_date,
+        ubicacion: currentEvent.ubicacion,
+        anti_passback_minutes: minutes,
+      });
+      onEventUpdated(res.event);
+      setAntiPassbackValue(String(res.event.anti_passback_minutes ?? 0));
+      setSavedAp(true);
+      setTimeout(() => setSavedAp(false), 2000);
+    } finally {
+      setSavingAp(false);
+    }
+  }
 
   async function processFile(file: File) {
     if (!file.name.toLowerCase().endsWith('.xlsx')) {
@@ -91,7 +156,7 @@ export const GestionTab: React.FC<GestionTabProps> = ({
       const result = await uploadExcelFile(eventSlug, file, uploadMode);
       const genMsg =
         result.generatedCodes > 0
-          ? ` Se generaron automáticamente ${result.generatedCodes} código(s) único(s).`
+          ? ` Se generaron automáticamente ${result.generatedCodes} código(s) único(s) firmados con ES256.`
           : '';
       setFeedback({
         type: 'success',
@@ -185,18 +250,24 @@ export const GestionTab: React.FC<GestionTabProps> = ({
     setAddingManual(true);
     setManualFeedback(null);
     try {
-      const res = await createAttendee(eventSlug, manualForm);
+      const res = await createAttendee(eventSlug, {
+        ...manualForm,
+        etiquetas: selectedTags,
+      });
       setManualFeedback({
         type: 'success',
-        message: `Asistente añadido sin modificar el resto de la lista: ${res.attendee.nombre} ${res.attendee.apellidos} (${res.attendee.tipo_entrada} · Código: ${res.attendee.codigo_unico}).`,
+        message: `Asistente añadido con QR firmado (ES256): ${res.attendee.nombre} ${res.attendee.apellidos} (${res.attendee.tipo_entrada} · Código: ${res.attendee.codigo_unico}).`,
       });
       setManualForm({
         nombre: '',
         apellidos: '',
         email: '',
+        dni: '',
+        telefono: '',
         tipo_entrada: isCustomTipo ? manualForm.tipo_entrada : manualForm.tipo_entrada || 'Familia',
         codigo_unico: '',
       });
+      setSelectedTags([]);
       await onDataChanged();
       nombreInputRef.current?.focus();
     } catch (err) {
@@ -263,6 +334,50 @@ export const GestionTab: React.FC<GestionTabProps> = ({
         </div>
       </section>
 
+      {/* Configuración rápida de seguridad en puerta: Anti-passback */}
+      <section className="flex flex-col gap-3 rounded-2xl border border-line bg-surface p-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+        <div className="flex items-start gap-2.5">
+          <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-brand-accent" />
+          <div>
+            <p className="text-sm font-bold text-ink">
+              Control Anti-passback en puerta (minutos)
+            </p>
+            <p className="text-xs text-muted">
+              Impide volver a leer el mismo QR durante la ventana configurada (0 = desactivado).
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <input
+            type="number"
+            min={0}
+            max={1440}
+            value={antiPassbackValue}
+            onChange={(e) => setAntiPassbackValue(e.target.value)}
+            aria-label="Minutos de anti-passback"
+            className="w-24 rounded-xl border border-line bg-bg px-3 py-2 text-sm font-bold text-ink focus:border-brand-accent focus:outline-none"
+          />
+          <button
+            type="button"
+            disabled={savingAp}
+            onClick={() => void handleSaveAntiPassback()}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-brand px-3.5 py-2 text-xs font-bold text-on-brand hover:bg-brand-hover disabled:opacity-50"
+          >
+            {savedAp ? (
+              <>
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                Guardado
+              </>
+            ) : (
+              <>
+                <Save className="h-3.5 w-3.5" />
+                {savingAp ? 'Guardando...' : 'Aplicar'}
+              </>
+            )}
+          </button>
+        </div>
+      </section>
+
       {/* Zona de carga y exportación Excel */}
       <section className="rounded-2xl border border-line bg-surface p-5 sm:p-6">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
@@ -272,10 +387,11 @@ export const GestionTab: React.FC<GestionTabProps> = ({
               Importar y Exportar Excel (.xlsx)
             </h2>
             <p className="mt-1 text-sm text-muted">
-              Columnas requeridas:{' '}
+              Columnas obligatorias:{' '}
               <code className="rounded bg-bg px-1.5 py-0.5 text-xs font-semibold text-ink">
                 Nombre, Apellidos, Email, Tipo_Entrada, Codigo_Unico, Ha_Entrado, Hora_Entrada
-              </code>
+              </code>{' '}
+              (opcionales: <code className="rounded bg-bg px-1 py-0.5 text-xs text-ink">DNI, Telefono, Etiquetas</code>).
             </p>
           </div>
 
@@ -382,13 +498,11 @@ export const GestionTab: React.FC<GestionTabProps> = ({
               : 'Haz clic o arrastra tu archivo Excel (.xlsx) aquí'}
           </p>
           <p className="mt-1 text-xs text-muted">
-            Si <strong className="text-ink">Codigo_Unico</strong> está vacío se generará
-            automáticamente (ej. EVT-8F3K9A) y <strong className="text-ink">Ha_Entrado</strong>{' '}
-            vacío pasará a <strong className="text-ink">NO</strong>.
+            Cada fila se firma criptográficamente con <strong className="text-ink">ES256</strong>{' '}
+            para validación segura incluso sin internet.
           </p>
         </div>
 
-        {/* Mensajes de estado */}
         {feedback && (
           <div
             className={`mt-4 flex items-start gap-2.5 rounded-xl border px-4 py-3 text-sm font-medium ${
@@ -407,21 +521,39 @@ export const GestionTab: React.FC<GestionTabProps> = ({
         )}
       </section>
 
-      {/* Sección para añadir asistentes manualmente sin borrar el Excel */}
+      {/* Sección para añadir asistentes manualmente */}
       <section className="rounded-2xl border border-line bg-surface p-5 sm:p-6">
-        <div className="mb-4">
-          <h2 className="flex items-center gap-2 text-lg font-bold text-ink">
-            <UserPlus className="h-5 w-5 text-brand-accent" />
-            Añadir asistente manualmente
-          </h2>
-          <p className="mt-1 text-sm text-muted">
-            Añade personas nuevas de última hora directamente a la lista actual sin borrar ni volver
-            a subir el Excel. Si dejas el código vacío se generará uno automáticamente.
-          </p>
+        <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="flex items-center gap-2 text-lg font-bold text-ink">
+              <UserPlus className="h-5 w-5 text-brand-accent" />
+              Añadir asistente manualmente
+            </h2>
+            <p className="mt-1 text-sm text-muted">
+              Añade asistentes de última hora con sus etiquetas visuales de puerta y firma
+              criptográfica automática.
+            </p>
+          </div>
+          {canManageTags && (
+            <button
+              type="button"
+              onClick={() => setShowTagsManager((p) => !p)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-brand-accent/30 bg-brand-soft px-3 py-2 text-xs font-bold text-brand-accent hover:opacity-90"
+            >
+              <Tag className="h-3.5 w-3.5" />
+              {showTagsManager ? 'Ocultar gestor de etiquetas' : 'Gestionar etiquetas permanentes'}
+            </button>
+          )}
         </div>
 
+        {showTagsManager && canManageTags && (
+          <div className="mb-5">
+            <TagsManagerSection tags={customTags} onTagsChanged={onTagsChanged} compact />
+          </div>
+        )}
+
         <form onSubmit={handleAddManual} className="space-y-4">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <div>
               <label
                 htmlFor="manual-nombre"
@@ -477,6 +609,44 @@ export const GestionTab: React.FC<GestionTabProps> = ({
                   setManualForm((prev) => ({ ...prev, email: e.target.value }))
                 }
                 placeholder="maria@ejemplo.es"
+                className="w-full rounded-xl border border-line bg-bg px-3.5 py-2.5 text-sm text-ink placeholder:text-muted/70 focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="manual-dni"
+                className="mb-1 block text-xs font-semibold text-muted"
+              >
+                DNI / Documento (opcional, respaldo puerta)
+              </label>
+              <input
+                id="manual-dni"
+                type="text"
+                value={manualForm.dni}
+                onChange={(e) =>
+                  setManualForm((prev) => ({ ...prev, dni: e.target.value }))
+                }
+                placeholder="Ej. 12345678A"
+                className="w-full rounded-xl border border-line bg-bg px-3.5 py-2.5 font-mono text-sm text-ink uppercase placeholder:font-sans placeholder:normal-case placeholder:text-muted/70 focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="manual-telefono"
+                className="mb-1 block text-xs font-semibold text-muted"
+              >
+                Teléfono (opcional)
+              </label>
+              <input
+                id="manual-telefono"
+                type="tel"
+                value={manualForm.telefono}
+                onChange={(e) =>
+                  setManualForm((prev) => ({ ...prev, telefono: e.target.value }))
+                }
+                placeholder="Ej. 600123456"
                 className="w-full rounded-xl border border-line bg-bg px-3.5 py-2.5 text-sm text-ink placeholder:text-muted/70 focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
               />
             </div>
@@ -543,12 +713,12 @@ export const GestionTab: React.FC<GestionTabProps> = ({
               )}
             </div>
 
-            <div>
+            <div className="sm:col-span-2">
               <label
                 htmlFor="manual-codigo"
                 className="mb-1 block text-xs font-semibold text-muted"
               >
-                Código Único (opcional)
+                Código Único (opcional — se firmará automáticamente)
               </label>
               <input
                 id="manual-codigo"
@@ -563,10 +733,39 @@ export const GestionTab: React.FC<GestionTabProps> = ({
             </div>
           </div>
 
+          {/* Selector de etiquetas visuales grandes en escáner */}
+          {customTags.length > 0 && (
+            <div className="rounded-xl border border-line bg-bg p-3.5">
+              <p className="mb-2 text-xs font-semibold text-muted">
+                Etiquetas visuales en escáner (opcional — pulsa para asignar):
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {customTags.map((t) => {
+                  const active = selectedTags.includes(t.nombre.toUpperCase());
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => toggleSelectedTag(t.nombre)}
+                      className={`rounded-lg border px-2.5 py-1 text-xs font-bold tracking-wide uppercase transition ${
+                        active
+                          ? 'border-brand bg-brand text-on-brand'
+                          : `${getTagToneClasses(t.tone)} opacity-80 hover:opacity-100`
+                      }`}
+                    >
+                      {active ? '✓ ' : '+ '}
+                      {t.nombre}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-xs text-muted">
               El asistente quedará listo inmediatamente en la tabla, en las entradas para imprimir,
-              en el escáner QR y en el Excel exportado.
+              en el escáner QR (online y offline) y en el Excel exportado.
             </p>
             <button
               type="submit"
@@ -600,19 +799,17 @@ export const GestionTab: React.FC<GestionTabProps> = ({
       {/* Tabla interactiva con buscador y filtros */}
       <section className="overflow-hidden rounded-2xl border border-line bg-surface">
         <div className="flex flex-col gap-3 border-b border-line p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
-          {/* Buscador */}
           <div className="relative flex-1 sm:max-w-md">
             <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-muted" />
             <input
               type="text"
               value={search}
               onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="Buscar por nombre, apellidos o código..."
+              placeholder="Buscar por nombre, correo, DNI, etiqueta o código..."
               className="w-full rounded-xl border border-line bg-bg py-2.5 pr-4 pl-10 text-sm text-ink placeholder:text-muted/70 focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
             />
           </div>
 
-          {/* Filtros por estado */}
           <div className="flex flex-wrap items-center gap-1 rounded-xl border border-line bg-bg p-1">
             {(
               [
@@ -646,7 +843,6 @@ export const GestionTab: React.FC<GestionTabProps> = ({
           </div>
         </div>
 
-        {/* Contenido tabla */}
         <div className="overflow-x-auto">
           {loading && attendees.length === 0 ? (
             <div className="flex items-center justify-center gap-2 py-16 text-sm text-muted">
@@ -663,17 +859,17 @@ export const GestionTab: React.FC<GestionTabProps> = ({
               </p>
               <p className="mt-1 text-sm text-muted">
                 {stats.total === 0
-                  ? 'Sube un archivo Excel (.xlsx) arriba o descarga la plantilla de ejemplo para comenzar.'
-                  : 'Prueba con otro nombre, código o cambia el filtro de estado.'}
+                  ? 'Sube un archivo Excel (.xlsx) arriba o añade asistentes manualmente.'
+                  : 'Prueba con otro nombre, DNI, código o cambia el filtro de estado.'}
               </p>
             </div>
           ) : (
-            <table className="w-full min-w-[760px] border-collapse text-left text-sm">
+            <table className="w-full min-w-[820px] border-collapse text-left text-sm">
               <thead>
                 <tr className="border-b border-line bg-bg text-xs font-bold tracking-wider text-muted uppercase">
                   <th className="px-4 py-3.5">Asistente</th>
-                  <th className="px-4 py-3.5">Email</th>
-                  <th className="px-4 py-3.5">Tipo de Entrada</th>
+                  <th className="px-4 py-3.5">Email / DNI</th>
+                  <th className="px-4 py-3.5">Tipo y Etiquetas</th>
                   <th className="px-4 py-3.5">Código Único</th>
                   <th className="px-4 py-3.5 text-center">Ha Entrado</th>
                   <th className="px-4 py-3.5">Hora Entrada</th>
@@ -684,19 +880,34 @@ export const GestionTab: React.FC<GestionTabProps> = ({
                 {attendees.map((a) => {
                   const hasEntered = a.ha_entrado === 'SÍ';
                   const isBusy = togglingId === a.id;
+                  const tags = a.etiquetas || [];
                   return (
-                    <tr
-                      key={a.id}
-                      className="transition hover:bg-brand-soft/40"
-                    >
+                    <tr key={a.id} className="transition hover:bg-brand-soft/40">
                       <td className="px-4 py-3.5 font-semibold text-ink">
                         {a.nombre} {a.apellidos}
                       </td>
-                      <td className="px-4 py-3.5 text-muted">{a.email || '—'}</td>
+                      <td className="px-4 py-3.5 text-muted">
+                        <div>{a.email || '—'}</div>
+                        {a.dni && (
+                          <div className="font-mono text-[11px] text-muted">DNI: {a.dni}</div>
+                        )}
+                      </td>
                       <td className="px-4 py-3.5">
-                        <span className="inline-flex rounded-lg border border-brand-accent/20 bg-brand-soft px-2.5 py-1 text-xs font-bold text-brand-accent">
-                          {a.tipo_entrada || 'Familia'}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="inline-flex rounded-lg border border-brand-accent/20 bg-brand-soft px-2.5 py-0.5 text-xs font-bold text-brand-accent">
+                            {a.tipo_entrada || 'Familia'}
+                          </span>
+                          {tags.map((tagName) => (
+                            <span
+                              key={tagName}
+                              className={`inline-flex rounded-lg border px-2 py-0.5 text-[11px] font-extrabold uppercase ${getTagToneClasses(
+                                tagToneMap.get(tagName.toUpperCase()) || 'brand'
+                              )}`}
+                            >
+                              {tagName}
+                            </span>
+                          ))}
+                        </div>
                       </td>
                       <td className="px-4 py-3.5">
                         <div className="inline-flex items-center gap-1.5">
@@ -736,11 +947,6 @@ export const GestionTab: React.FC<GestionTabProps> = ({
                           type="button"
                           disabled={isBusy}
                           onClick={() => handleToggle(a)}
-                          title={
-                            hasEntered
-                              ? 'Deshacer entrada (cambiar a NO)'
-                              : 'Marcar entrada manual (cambiar a SÍ)'
-                          }
                           className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition active:scale-[0.98] disabled:opacity-50 ${
                             hasEntered
                               ? 'border-sem-warn/40 bg-sem-warn/10 text-sem-warn hover:bg-sem-warn/20'

@@ -15,9 +15,11 @@ import type {
   Attendee,
   AuthRole,
   AuthState,
+  CustomTag,
   EventItem,
   EventSettings,
   LegalPageId,
+  ManagerAccount,
   Stats,
   StatusFilter,
   TabId,
@@ -25,6 +27,7 @@ import type {
 import {
   fetchAttendees,
   fetchAuthStatus,
+  fetchCustomTags,
   fetchEvent,
   fetchEvents,
   fetchGlobalBrand,
@@ -34,6 +37,7 @@ import {
   UnauthorizedError,
 } from './api';
 import { useTheme } from './utils/theme';
+import { clearAllOfflineCache } from './utils/offline';
 import { BrandLogo, DEFAULT_LOGO_URL } from './components/BrandLogo';
 import { ThemeToggle } from './components/ThemeToggle';
 import { GestionTab } from './components/GestionTab';
@@ -90,8 +94,12 @@ export function App() {
   const [authRole, setAuthRole] = useState<AuthRole>(null);
   const [allowedSlug, setAllowedSlug] = useState<string | null>(null);
   const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [managerAccount, setManagerAccount] = useState<ManagerAccount | null>(null);
 
-  // Rutas públicas: /restablecer, /verificar-correo y páginas legales
+  // Etiquetas visuales permanentes del organizador
+  const [customTags, setCustomTags] = useState<CustomTag[]>([]);
+
+  // Rutas públicas
   const [resetToken, setResetToken] = useState<string | null>(() =>
     getResetTokenFromLocation()
   );
@@ -127,7 +135,11 @@ export function App() {
     fecha: '',
     event_date: '',
     ubicacion: '',
+    anti_passback_minutes: 0,
   });
+
+  const isOrganizer = authRole === 'admin' || authRole === 'manager';
+  const isStaff = authRole === 'admin' || authRole === 'manager' || authRole === 'event';
 
   // Cargar logo de marca global al iniciar
   useEffect(() => {
@@ -200,6 +212,14 @@ export function App() {
     setActiveTab('gestion');
   }, []);
 
+  const handleUnauthorizedReset = useCallback(() => {
+    setAuthenticated(false);
+    setAuthRole(null);
+    setAllowedSlug(null);
+    setUserEmail(null);
+    setManagerAccount(null);
+  }, []);
+
   // Comprobar sesión inicial
   useEffect(() => {
     fetchAuthStatus()
@@ -208,17 +228,34 @@ export function App() {
         setAuthRole(res.role ?? null);
         setAllowedSlug(res.allowedSlug ?? null);
         setUserEmail(res.userEmail ?? null);
+        setManagerAccount(res.manager ?? null);
       })
       .catch(() => {
-        setAuthenticated(false);
-        setAuthRole(null);
-        setAllowedSlug(null);
-        setUserEmail(null);
+        handleUnauthorizedReset();
       })
       .finally(() => setAuthChecked(true));
-  }, []);
+  }, [handleUnauthorizedReset]);
 
-  // Si inició sesión con la contraseña exclusiva de un evento, forzar su URL de evento
+  // Cargar catálogo permanente de etiquetas para staff
+  const loadTags = useCallback(async () => {
+    if (!authenticated || !isStaff) return;
+    try {
+      const res = await fetchCustomTags();
+      setCustomTags(res.tags);
+    } catch (err) {
+      if (err instanceof UnauthorizedError) {
+        handleUnauthorizedReset();
+      }
+    }
+  }, [authenticated, isStaff, handleUnauthorizedReset]);
+
+  useEffect(() => {
+    if (authenticated && isStaff) {
+      void loadTags();
+    }
+  }, [authenticated, isStaff, loadTags]);
+
+  // Si inició sesión con código exclusivo de evento, forzar su URL
   useEffect(() => {
     if (!authenticated || authRole !== 'event' || !allowedSlug) return;
     if (selectedSlug !== allowedSlug) {
@@ -226,7 +263,7 @@ export function App() {
     }
   }, [authenticated, authRole, allowedSlug, selectedSlug, navigateToEvent]);
 
-  // Si inició sesión como usuario asistente en una URL /evento/..., llevarlo a su portal en /
+  // Si inició sesión como usuario asistente en una URL /evento/..., llevarlo a /
   useEffect(() => {
     if (!authenticated || authRole !== 'user') return;
     if (selectedSlug) {
@@ -234,38 +271,31 @@ export function App() {
     }
   }, [authenticated, authRole, selectedSlug, navigateHome]);
 
-  // Cargar lista de eventos para el menú de bienvenida (solo admin)
+  // Cargar lista de eventos (admin ve todos, manager ve solo los suyos)
   const loadEventsList = useCallback(async () => {
-    if (!authenticated || authRole !== 'admin') return;
+    if (!authenticated || !isOrganizer) return;
     setLoadingEvents(true);
     try {
       const res = await fetchEvents();
       setEvents(res.events);
     } catch (err) {
       if (err instanceof UnauthorizedError) {
-        setAuthenticated(false);
-        setAuthRole(null);
-        setAllowedSlug(null);
-        setUserEmail(null);
+        handleUnauthorizedReset();
       }
     } finally {
       setLoadingEvents(false);
     }
-  }, [authenticated, authRole]);
+  }, [authenticated, isOrganizer, handleUnauthorizedReset]);
 
   useEffect(() => {
-    if (authenticated && authRole === 'admin' && !selectedSlug && resetToken === null) {
+    if (authenticated && isOrganizer && !selectedSlug && resetToken === null) {
       void loadEventsList();
     }
-  }, [authenticated, authRole, selectedSlug, resetToken, loadEventsList]);
+  }, [authenticated, isOrganizer, selectedSlug, resetToken, loadEventsList]);
 
-  // Cargar detalle del evento activo cuando selectedSlug cambia (admin o event)
+  // Cargar detalle del evento activo
   useEffect(() => {
-    if (
-      !authenticated ||
-      (authRole !== 'admin' && authRole !== 'event') ||
-      !selectedSlug
-    ) {
+    if (!authenticated || !isStaff || !selectedSlug) {
       return;
     }
     let cancelled = false;
@@ -282,18 +312,17 @@ export function App() {
           fecha: res.event.fecha,
           event_date: res.event.event_date || '',
           ubicacion: res.event.ubicacion,
+          anti_passback_minutes: res.event.anti_passback_minutes || 0,
         });
         document.title = `${res.event.titulo} · Control de Acceso QR`;
       })
       .catch((err) => {
         if (cancelled) return;
         if (err instanceof UnauthorizedError) {
-          setAuthenticated(false);
-          setAuthRole(null);
-          setAllowedSlug(null);
-          setUserEmail(null);
-        } else if (err instanceof ForbiddenError && allowedSlug) {
-          navigateToEvent(allowedSlug);
+          handleUnauthorizedReset();
+        } else if (err instanceof ForbiddenError) {
+          if (allowedSlug) navigateToEvent(allowedSlug);
+          else navigateHome();
         } else if (err instanceof NotFoundError) {
           setEventNotFound(true);
           setCurrentEvent(null);
@@ -306,15 +335,18 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [authenticated, authRole, selectedSlug, allowedSlug, navigateToEvent]);
+  }, [
+    authenticated,
+    isStaff,
+    selectedSlug,
+    allowedSlug,
+    navigateToEvent,
+    navigateHome,
+    handleUnauthorizedReset,
+  ]);
 
   const loadFilteredAttendees = useCallback(async () => {
-    if (
-      !authenticated ||
-      (authRole !== 'admin' && authRole !== 'event') ||
-      !selectedSlug ||
-      eventNotFound
-    ) {
+    if (!authenticated || !isStaff || !selectedSlug || eventNotFound) {
       return;
     }
     setLoadingAttendees(true);
@@ -324,21 +356,15 @@ export function App() {
       setStats(data.stats);
     } catch (err) {
       if (err instanceof UnauthorizedError) {
-        setAuthenticated(false);
-        setAuthRole(null);
+        handleUnauthorizedReset();
       }
     } finally {
       setLoadingAttendees(false);
     }
-  }, [authenticated, authRole, selectedSlug, eventNotFound, search, statusFilter]);
+  }, [authenticated, isStaff, selectedSlug, eventNotFound, search, statusFilter, handleUnauthorizedReset]);
 
   const loadAllForPrint = useCallback(async () => {
-    if (
-      !authenticated ||
-      (authRole !== 'admin' && authRole !== 'event') ||
-      !selectedSlug ||
-      eventNotFound
-    ) {
+    if (!authenticated || !isStaff || !selectedSlug || eventNotFound) {
       return;
     }
     try {
@@ -347,69 +373,40 @@ export function App() {
       setStats(data.stats);
     } catch (err) {
       if (err instanceof UnauthorizedError) {
-        setAuthenticated(false);
-        setAuthRole(null);
+        handleUnauthorizedReset();
       }
     }
-  }, [authenticated, authRole, selectedSlug, eventNotFound]);
+  }, [authenticated, isStaff, selectedSlug, eventNotFound, handleUnauthorizedReset]);
 
   const refreshEverything = useCallback(async () => {
     await Promise.all([loadFilteredAttendees(), loadAllForPrint()]);
   }, [loadFilteredAttendees, loadAllForPrint]);
 
   useEffect(() => {
-    if (
-      !authenticated ||
-      (authRole !== 'admin' && authRole !== 'event') ||
-      !selectedSlug ||
-      eventNotFound
-    ) {
-      return;
-    }
+    if (!authenticated || !isStaff || !selectedSlug || eventNotFound) return;
     void loadFilteredAttendees();
-  }, [authenticated, authRole, selectedSlug, eventNotFound, loadFilteredAttendees]);
+  }, [authenticated, isStaff, selectedSlug, eventNotFound, loadFilteredAttendees]);
 
   useEffect(() => {
-    if (
-      !authenticated ||
-      (authRole !== 'admin' && authRole !== 'event') ||
-      !selectedSlug ||
-      eventNotFound
-    ) {
-      return;
-    }
+    if (!authenticated || !isStaff || !selectedSlug || eventNotFound) return;
     void loadAllForPrint();
-  }, [authenticated, authRole, selectedSlug, eventNotFound, loadAllForPrint]);
+  }, [authenticated, isStaff, selectedSlug, eventNotFound, loadAllForPrint]);
 
   useEffect(() => {
-    if (
-      !authenticated ||
-      (authRole !== 'admin' && authRole !== 'event') ||
-      !selectedSlug ||
-      eventNotFound
-    ) {
-      return;
-    }
+    if (!authenticated || !isStaff || !selectedSlug || eventNotFound) return;
     if (activeTab === 'gestion') {
       void loadFilteredAttendees();
     } else if (activeTab === 'imprimir') {
       void loadAllForPrint();
     }
-  }, [
-    authenticated,
-    authRole,
-    selectedSlug,
-    eventNotFound,
-    activeTab,
-    loadFilteredAttendees,
-    loadAllForPrint,
-  ]);
+  }, [authenticated, isStaff, selectedSlug, eventNotFound, activeTab, loadFilteredAttendees, loadAllForPrint]);
 
   function handleAuthenticated(auth: AuthState) {
     setAuthenticated(true);
     setAuthRole(auth.role);
     setAllowedSlug(auth.allowedSlug);
     setUserEmail(auth.userEmail);
+    setManagerAccount(auth.manager ?? null);
     setResetToken(null);
 
     if (auth.role === 'event' && auth.allowedSlug) {
@@ -421,14 +418,13 @@ export function App() {
 
   async function handleLogout() {
     await logoutSession().catch(() => {});
-    setAuthenticated(false);
-    setAuthRole(null);
-    setAllowedSlug(null);
-    setUserEmail(null);
+    await clearAllOfflineCache();
+    handleUnauthorizedReset();
     setShowSwitchModal(false);
     setAttendees([]);
     setAllAttendees([]);
     setEvents([]);
+    setCustomTags([]);
     setCurrentEvent(null);
     setStats({ total: 0, entered: 0, pending: 0 });
   }
@@ -441,7 +437,7 @@ export function App() {
     setTimeout(() => setCopiedEventUrl(false), 1800);
   }
 
-  // Rutas legales públicas accesibles sin iniciar sesión
+  // Rutas legales públicas
   if (legalPage) {
     return (
       <LegalPages
@@ -520,7 +516,7 @@ export function App() {
     );
   }
 
-  // Portal de Asistentes ("Mis Entradas": Próximas y Caducadas)
+  // Portal de Asistentes ("Mis Entradas")
   if (authRole === 'user' && userEmail) {
     return (
       <UserPortal
@@ -529,17 +525,13 @@ export function App() {
         themePreference={themePreference}
         onThemeChange={setThemePreference}
         onLogout={handleLogout}
-        onUnauthorized={() => {
-          setAuthenticated(false);
-          setAuthRole(null);
-          setUserEmail(null);
-        }}
+        onUnauthorized={handleUnauthorizedReset}
         onOpenLegal={navigateToLegal}
       />
     );
   }
 
-  // Menú de bienvenida de Eventos (solo admin)
+  // Menú de Eventos (admin o gestor autorizado)
   if (!selectedSlug) {
     if (authRole === 'event' && allowedSlug) {
       return (
@@ -553,7 +545,10 @@ export function App() {
     }
     return (
       <EventsMenu
+        authRole={authRole === 'manager' ? 'manager' : 'admin'}
+        managerAccount={managerAccount}
         events={events}
+        customTags={customTags}
         loading={loadingEvents}
         globalLogoUrl={globalLogoUrl}
         hasGlobalCustomLogo={hasGlobalCustomLogo}
@@ -563,6 +558,8 @@ export function App() {
           setGlobalLogoUrl(nextLogo || DEFAULT_LOGO_URL);
           setHasGlobalCustomLogo(hasCustom);
         }}
+        onManagerUpdated={(updated) => setManagerAccount(updated)}
+        onTagsChanged={loadTags}
         onSelectEvent={navigateToEvent}
         onEventsChanged={loadEventsList}
         onLogout={handleLogout}
@@ -626,15 +623,17 @@ export function App() {
 
   const eventTitleDisplay = eventSettings.titulo || currentEvent?.titulo || selectedSlug;
   const activeEventLogo =
-    currentEvent?.effective_logo_url || globalLogoUrl || DEFAULT_LOGO_URL;
+    currentEvent?.effective_logo_url ||
+    (authRole === 'manager' && managerAccount?.logo_data_url) ||
+    globalLogoUrl ||
+    DEFAULT_LOGO_URL;
 
   return (
     <div className="min-h-screen bg-bg text-ink">
-      {/* Barra de navegación principal del evento (oculta al imprimir) */}
+      {/* Barra de navegación principal del evento */}
       <header className="no-print sticky top-0 z-30 border-b border-line bg-bg/95 backdrop-blur-md">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="flex flex-col gap-3 py-3 lg:flex-row lg:items-center lg:justify-between">
-            {/* Marca (logo del evento o empresa) + Nombre del evento activo */}
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-3">
                 <BrandLogo src={activeEventLogo} alt={eventTitleDisplay} size="md" />
@@ -675,7 +674,7 @@ export function App() {
                   onChange={setThemePreference}
                   compact
                 />
-                {authRole === 'admin' ? (
+                {isOrganizer ? (
                   <button
                     type="button"
                     onClick={() => setShowSwitchModal(true)}
@@ -701,7 +700,6 @@ export function App() {
               </div>
             </div>
 
-            {/* 3 Pestañas + Tema + Cambiar de evento + Salir */}
             <div className="flex items-center gap-2">
               <nav
                 aria-label="Navegación principal"
@@ -736,7 +734,7 @@ export function App() {
                 />
               </div>
 
-              {authRole === 'admin' ? (
+              {isOrganizer ? (
                 <button
                   type="button"
                   onClick={() => setShowSwitchModal(true)}
@@ -766,12 +764,14 @@ export function App() {
         </div>
       </header>
 
-      {/* Contenido principal del evento */}
       <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8 print:m-0 print:max-w-none print:p-0">
         {activeTab === 'gestion' && (
           <GestionTab
             eventSlug={selectedSlug}
+            currentEvent={currentEvent}
             attendees={attendees}
+            customTags={customTags}
+            canManageTags={isOrganizer}
             stats={stats}
             search={search}
             statusFilter={statusFilter}
@@ -779,6 +779,8 @@ export function App() {
             onSearchChange={setSearch}
             onStatusFilterChange={setStatusFilter}
             onDataChanged={refreshEverything}
+            onTagsChanged={loadTags}
+            onEventUpdated={(updated) => setCurrentEvent(updated)}
           />
         )}
 
@@ -806,6 +808,8 @@ export function App() {
             eventSlug={selectedSlug}
             eventTitle={eventTitleDisplay}
             logoUrl={activeEventLogo}
+            antiPassbackMinutes={currentEvent?.anti_passback_minutes || 0}
+            customTags={customTags}
             stats={stats}
             onScanCompleted={(updatedStats) => {
               setStats(updatedStats);
@@ -816,7 +820,6 @@ export function App() {
 
       <LegalFooter onOpenLegal={navigateToLegal} />
 
-      {/* Modal de confirmación para "Cambiar de evento" */}
       {showSwitchModal && (
         <div
           role="dialog"
@@ -832,8 +835,8 @@ export function App() {
                 <h3 className="text-lg font-bold text-ink">¿Cambiar de evento?</h3>
                 <p className="mt-1.5 text-sm text-muted">
                   Vas a salir de <strong className="text-ink">{eventTitleDisplay}</strong> para
-                  volver a la pantalla de selección de eventos. Todos los asistentes y escaneos
-                  registrados quedan guardados automáticamente.
+                  volver a tu lista de eventos. Todos los asistentes y escaneos quedan guardados
+                  automáticamente.
                 </p>
               </div>
             </div>
@@ -863,4 +866,3 @@ export function App() {
 }
 
 export default App;
-

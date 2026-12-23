@@ -56,7 +56,7 @@ export const ImprimirTab: React.FC<ImprimirTabProps> = ({
       for (const a of attendees) {
         try {
           nextMap[a.codigo_unico] = await generateBrandedQrDataUrl(
-            a.codigo_unico,
+            a.qr_token || a.codigo_unico,
             effectiveLogo,
             480
           );

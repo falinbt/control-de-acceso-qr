@@ -1,4 +1,4 @@
-// Generación de 3 alertas sonoras claramente diferenciadas usando Web Audio API
+// Alertas sonoras (Web Audio API) + feedback háptico (Vibration API) claramente diferenciados
 
 let sharedAudioCtx: AudioContext | null = null;
 
@@ -22,11 +22,22 @@ export function unlockAudio() {
   getAudioContext();
 }
 
+export function triggerHaptic(pattern: number | number[]) {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(pattern);
+    }
+  } catch {
+    // Algunos navegadores (iOS Safari) no soportan navigator.vibrate
+  }
+}
+
 /**
  * 1. ACCESO PERMITIDO:
- * Acorde alegre y limpio de 3 notas ascendentes (Do6 -> Mi6 -> Sol6).
+ * Acorde limpio de 3 notas ascendentes + doble toque háptico corto.
  */
-export function playSuccessBeep() {
+export function playSuccessBeep(withHaptics = true) {
+  if (withHaptics) triggerHaptic([55, 35, 55]);
   try {
     const ctx = getAudioContext();
     if (!ctx) return;
@@ -54,15 +65,16 @@ export function playSuccessBeep() {
       osc.stop(now + n.start + n.dur + 0.02);
     }
   } catch {
-    // Silenciar si el navegador bloquea el audio
+    // ignore
   }
 }
 
 /**
- * 2. ENTRADA YA UTILIZADA (DUPLICADA):
- * Doble pulso bitonal de advertencia medio-agudo ("bi-bo, bi-bo").
+ * 2. ENTRADA YA UTILIZADA / ANTI-PASSBACK:
+ * Doble pulso bitonal de advertencia medio-agudo + vibración de advertencia doble larga.
  */
-export function playDuplicateWarningBeep() {
+export function playDuplicateWarningBeep(withHaptics = true) {
+  if (withHaptics) triggerHaptic([180, 90, 180]);
   try {
     const ctx = getAudioContext();
     if (!ctx) return;
@@ -88,15 +100,16 @@ export function playDuplicateWarningBeep() {
       osc.stop(now + offset + 0.21);
     }
   } catch {
-    // Silenciar si el navegador bloquea el audio
+    // ignore
   }
 }
 
 /**
- * 3. CÓDIGO NO ENCONTRADO EN LA BASE DE DATOS:
- * Triple zumbido grave y contundente descendente ("BZZZ - BZZZ - BZZZ") muy distinguible.
+ * 3. CÓDIGO NO VÁLIDO / FIRMA FALSIFICADA / ANULADO:
+ * Triple zumbido grave descendente contundente + triple vibración larga.
  */
-export function playErrorBeep() {
+export function playErrorBeep(withHaptics = true) {
+  if (withHaptics) triggerHaptic([260, 80, 260, 80, 260]);
   try {
     const ctx = getAudioContext();
     if (!ctx) return;
@@ -139,6 +152,34 @@ export function playErrorBeep() {
       oscSub.stop(now + b.start + b.dur + 0.02);
     }
   } catch {
-    // Silenciar si el navegador bloquea el audio
+    // ignore
+  }
+}
+
+/**
+ * 4. MODO CONSULTA (sin quemar la entrada):
+ * Ping neutro suave + pulsación háptica breve.
+ */
+export function playInspectBeep(withHaptics = true) {
+  if (withHaptics) triggerHaptic([35]);
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(880, now);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.exponentialRampToValueAtTime(0.18, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.16);
+  } catch {
+    // ignore
   }
 }

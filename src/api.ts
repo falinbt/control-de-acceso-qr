@@ -1,12 +1,18 @@
 import type {
   AttendeesResponse,
   AuthState,
+  CustomTag,
   EventItem,
   EventSettings,
+  ManagerAccount,
+  OfflineBundle,
+  OfflineSyncSummary,
+  PendingOfflineOp,
   ScanResponse,
   StatusFilter,
   Stats,
   Attendee,
+  TagTone,
   UploadResponse,
   UserTicketsResponse,
 } from './types';
@@ -49,7 +55,7 @@ async function handleJson<T>(res: Response): Promise<T> {
   return data as T;
 }
 
-// --- AUTH ORGANIZADOR / GENERAL ---
+// --- AUTH ORGANIZADOR / GESTOR / EVENTO ---
 
 export async function fetchAuthStatus(): Promise<AuthState> {
   const res = await fetch('/api/auth/status', { credentials: 'same-origin' });
@@ -57,17 +63,22 @@ export async function fetchAuthStatus(): Promise<AuthState> {
 }
 
 export async function loginWithPassword(
-  password: string
+  password: string,
+  username?: string
 ): Promise<AuthState & { ok: boolean }> {
+  const payload: { password: string; username?: string } = { password };
+  if (username && username.trim()) {
+    payload.username = username.trim();
+  }
   const res = await fetch('/api/auth/login', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password }),
+    body: JSON.stringify(payload),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || 'Contraseña incorrecta.');
+    throw new Error(data.error || 'Credenciales incorrectas.');
   }
   return data;
 }
@@ -77,6 +88,139 @@ export async function logoutSession(): Promise<void> {
     method: 'POST',
     credentials: 'same-origin',
   });
+}
+
+// --- CUENTAS DE GESTORES (ADMIN) Y AJUSTES DEL GESTOR ---
+
+export async function fetchManagers(): Promise<{ managers: ManagerAccount[] }> {
+  const res = await fetch('/api/admin/managers', { credentials: 'same-origin' });
+  return handleJson(res);
+}
+
+export async function createManagerAccount(payload: {
+  username: string;
+  display_name: string;
+  email: string;
+  password: string;
+  max_events: number;
+  expires_at: string;
+  must_change_password: boolean;
+}): Promise<{ ok: boolean; manager: ManagerAccount; welcomeMessage: string }> {
+  const res = await fetch('/api/admin/managers', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return handleJson(res);
+}
+
+export async function updateManagerAccount(
+  id: number,
+  payload: Partial<{
+    active: boolean;
+    display_name: string;
+    email: string;
+    max_events: number;
+    expires_at: string;
+  }>
+): Promise<{ ok: boolean; manager: ManagerAccount }> {
+  const res = await fetch(`/api/admin/managers/${id}`, {
+    method: 'PATCH',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return handleJson(res);
+}
+
+export async function resetManagerAccountPassword(
+  id: number,
+  password: string,
+  mustChange = true
+): Promise<{ ok: boolean; manager: ManagerAccount; welcomeMessage: string }> {
+  const res = await fetch(`/api/admin/managers/${id}/reset-password`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password, must_change_password: mustChange }),
+  });
+  return handleJson(res);
+}
+
+export async function deleteManagerAccount(id: number): Promise<{ ok: boolean }> {
+  const res = await fetch(`/api/admin/managers/${id}`, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+  });
+  return handleJson(res);
+}
+
+export async function changeManagerPassword(
+  currentPassword: string,
+  newPassword: string
+): Promise<{ ok: boolean; manager: ManagerAccount }> {
+  const res = await fetch('/api/manager/change-password', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ currentPassword, newPassword }),
+  });
+  return handleJson(res);
+}
+
+export async function uploadManagerBrandLogo(
+  file: File
+): Promise<{ ok: boolean; logoUrl: string; hasCustomLogo: boolean; manager: ManagerAccount }> {
+  const fd = new FormData();
+  fd.append('logo', file);
+  const res = await fetch('/api/manager/logo', {
+    method: 'POST',
+    credentials: 'same-origin',
+    body: fd,
+  });
+  return handleJson(res);
+}
+
+export async function resetManagerBrandLogo(): Promise<{
+  ok: boolean;
+  logoUrl: string;
+  hasCustomLogo: boolean;
+  manager: ManagerAccount;
+}> {
+  const res = await fetch('/api/manager/logo', {
+    method: 'DELETE',
+    credentials: 'same-origin',
+  });
+  return handleJson(res);
+}
+
+// --- ETIQUETAS PERSONALIZADAS PERMANENTES ---
+
+export async function fetchCustomTags(): Promise<{ tags: CustomTag[] }> {
+  const res = await fetch('/api/tags', { credentials: 'same-origin' });
+  return handleJson(res);
+}
+
+export async function createCustomTag(
+  nombre: string,
+  tone: TagTone = 'brand'
+): Promise<{ ok: boolean; tag: CustomTag }> {
+  const res = await fetch('/api/tags', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nombre, tone }),
+  });
+  return handleJson(res);
+}
+
+export async function deleteCustomTag(id: number): Promise<{ ok: boolean }> {
+  const res = await fetch(`/api/tags/${id}`, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+  });
+  return handleJson(res);
 }
 
 // --- AUTH ASISTENTES (REGISTRO RGPD + VERIFICACIÓN + LOGIN + RESTABLECER) ---
@@ -126,10 +270,10 @@ export async function resendUserVerification(): Promise<{
   return handleJson(res);
 }
 
-export async function verifyUserWithTicketCode(
+export async function verifyEmailByTicketCode(
   code: string
-): Promise<{ ok: boolean; emailVerified: boolean; userEmail: string }> {
-  const res = await fetch('/api/user-auth/verify-with-code', {
+): Promise<{ ok: boolean; emailVerified: boolean }> {
+  const res = await fetch('/api/user-auth/verify-by-code', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
@@ -138,17 +282,7 @@ export async function verifyUserWithTicketCode(
   return handleJson(res);
 }
 
-export async function deleteUserAccount(
-  password: string
-): Promise<{ ok: boolean; email: string; deletedTickets: number }> {
-  const res = await fetch('/api/user/account', {
-    method: 'DELETE',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password }),
-  });
-  return handleJson(res);
-}
+export const verifyUserWithTicketCode = verifyEmailByTicketCode;
 
 export async function loginUserAccount(
   email: string,
@@ -169,15 +303,16 @@ export async function loginUserAccount(
 
 export async function verifyResetToken(
   token: string
-): Promise<{ valid: boolean; email?: string }> {
+): Promise<{ valid: boolean; email?: string; error?: string }> {
   const res = await fetch(
-    `/api/user-auth/reset-token?token=${encodeURIComponent(token)}`,
+    `/api/user-auth/verify-reset-token?token=${encodeURIComponent(token)}`,
     { credentials: 'same-origin' }
   );
-  return handleJson(res);
+  const data = await res.json().catch(() => ({ valid: false }));
+  return data;
 }
 
-export async function resetUserPassword(
+export async function completePasswordReset(
   token: string,
   password: string
 ): Promise<AuthState & { ok: boolean }> {
@@ -187,25 +322,38 @@ export async function resetUserPassword(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ token, password }),
   });
-  return handleJson(res);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'No se pudo restablecer la contraseña.');
+  }
+  return data;
 }
 
-// --- PORTAL DE ENTRADAS DEL USUARIO ---
+export const resetUserPassword = completePasswordReset;
 
-export async function fetchUserTickets(): Promise<UserTicketsResponse> {
+export async function fetchMyTickets(): Promise<UserTicketsResponse> {
   const res = await fetch('/api/user/tickets', { credentials: 'same-origin' });
   return handleJson<UserTicketsResponse>(res);
 }
 
-// --- ADMIN: RESTABLECER CONTRASEÑAS DE USUARIOS ---
+export const fetchUserTickets = fetchMyTickets;
 
-export async function fetchSmtpStatus(): Promise<{
-  configured: boolean;
-  sender: string;
-}> {
-  const res = await fetch('/api/admin/smtp-status', {
+export async function deleteMyAccountAndData(
+  password: string
+): Promise<{ ok: boolean; email: string; deletedTickets: number }> {
+  const res = await fetch('/api/user/account', {
+    method: 'DELETE',
     credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password }),
   });
+  return handleJson(res);
+}
+
+export const deleteUserAccount = deleteMyAccountAndData;
+
+export async function fetchSmtpStatus(): Promise<{ configured: boolean; sender: string }> {
+  const res = await fetch('/api/admin/smtp-status', { credentials: 'same-origin' });
   return handleJson(res);
 }
 
@@ -373,7 +521,10 @@ export async function createAttendee(
     nombre: string;
     apellidos: string;
     email: string;
+    dni?: string;
+    telefono?: string;
     tipo_entrada: string;
+    etiquetas?: string[];
     codigo_unico: string;
   }
 ): Promise<{ ok: boolean; attendee: Attendee; stats: Stats }> {
@@ -410,15 +561,58 @@ export async function clearAttendees(
   return handleJson(res);
 }
 
+// --- ESCÁNER EN PUERTA, BÚSQUEDA DE RESPALDO Y SINCRONIZACIÓN OFFLINE ---
+
 export async function scanCode(
   slug: string,
-  code: string
+  code: string,
+  options?: { inspectOnly?: boolean; deviceId?: string; clientOpId?: string }
 ): Promise<ScanResponse> {
   const res = await fetch(`/api/events/${encodeURIComponent(slug)}/scan`, {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code }),
+    body: JSON.stringify({
+      code,
+      inspectOnly: Boolean(options?.inspectOnly),
+      deviceId: options?.deviceId || '',
+      clientOpId: options?.clientOpId || undefined,
+    }),
   });
   return handleJson<ScanResponse>(res);
+}
+
+export async function doorSearchAttendees(
+  slug: string,
+  query: string
+): Promise<{ attendees: Attendee[] }> {
+  const res = await fetch(
+    `/api/events/${encodeURIComponent(slug)}/door-search?q=${encodeURIComponent(query)}`,
+    { credentials: 'same-origin' }
+  );
+  return handleJson(res);
+}
+
+export async function fetchOfflineBundle(slug: string): Promise<OfflineBundle> {
+  const res = await fetch(
+    `/api/events/${encodeURIComponent(slug)}/offline-bundle`,
+    { credentials: 'same-origin' }
+  );
+  return handleJson<OfflineBundle>(res);
+}
+
+export async function syncOfflineScans(
+  slug: string,
+  operations: PendingOfflineOp[]
+): Promise<OfflineSyncSummary> {
+  const res = await fetch(
+    `/api/events/${encodeURIComponent(slug)}/offline-sync`,
+    {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ operations }),
+    }
+  );
+  return handleJson<OfflineSyncSummary>(res);
 }

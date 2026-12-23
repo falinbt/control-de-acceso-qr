@@ -91,6 +91,10 @@ export async function parseExcelBuffer(buffer) {
     );
   }
 
+  const dniCol = columnMap.get('dni') || columnMap.get('documento') || null;
+  const telCol = columnMap.get('telefono') || columnMap.get('movil') || null;
+  const tagsCol = columnMap.get('etiquetas') || columnMap.get('tags') || null;
+
   const rows = [];
   for (let rowIndex = 2; rowIndex <= worksheet.rowCount; rowIndex++) {
     const row = worksheet.getRow(rowIndex);
@@ -105,8 +109,10 @@ export async function parseExcelBuffer(buffer) {
       row.getCell(columnMap.get('hora_entrada')).value,
       true
     );
+    const dni = dniCol ? cellValueToString(row.getCell(dniCol).value) : '';
+    const telefono = telCol ? cellValueToString(row.getCell(telCol).value) : '';
+    const etiquetas = tagsCol ? cellValueToString(row.getCell(tagsCol).value) : '';
 
-    // Skip completely blank rows
     if (!nombre && !apellidos && !email && !tipo_entrada && !codigo_unico) {
       continue;
     }
@@ -115,7 +121,10 @@ export async function parseExcelBuffer(buffer) {
       nombre,
       apellidos,
       email,
+      dni,
+      telefono,
       tipo_entrada,
+      etiquetas,
       codigo_unico,
       ha_entrado,
       hora_entrada,
@@ -155,13 +164,12 @@ export async function buildExcelBuffer(attendees) {
     { header: 'Hora_Entrada', key: 'hora_entrada', width: 16 },
   ];
 
-  // Style header row
   const headerRow = sheet.getRow(1);
   headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
   headerRow.fill = {
     type: 'pattern',
     pattern: 'solid',
-    fgColor: { argb: 'FF1E293B' },
+    fgColor: { argb: 'FF003DA5' },
   };
   headerRow.alignment = { vertical: 'middle', horizontal: 'left' };
   headerRow.height = 24;
@@ -180,9 +188,9 @@ export async function buildExcelBuffer(attendees) {
     const statusCell = addedRow.getCell('ha_entrado');
     statusCell.alignment = { horizontal: 'center' };
     if (a.ha_entrado === 'SÍ') {
-      statusCell.font = { bold: true, color: { argb: 'FF15803D' } };
+      statusCell.font = { bold: true, color: { argb: 'FF16A34A' } };
     } else {
-      statusCell.font = { color: { argb: 'FF64748B' } };
+      statusCell.font = { color: { argb: 'FF526480' } };
     }
   }
 
@@ -198,7 +206,7 @@ export async function buildTemplateBuffer() {
       nombre: 'Laura',
       apellidos: 'Martínez Gómez',
       email: 'laura.martinez@ejemplo.es',
-      tipo_entrada: 'VIP',
+      tipo_entrada: 'Familia',
       codigo_unico: '',
       ha_entrado: '',
       hora_entrada: '',
@@ -207,7 +215,7 @@ export async function buildTemplateBuffer() {
       nombre: 'Carlos',
       apellidos: 'Rodríguez Silva',
       email: 'carlos.rodriguez@ejemplo.es',
-      tipo_entrada: 'General',
+      tipo_entrada: 'Personal',
       codigo_unico: 'EVT-DEMO01',
       ha_entrado: 'NO',
       hora_entrada: '',
@@ -216,7 +224,7 @@ export async function buildTemplateBuffer() {
       nombre: 'Elena',
       apellidos: 'Fernández López',
       email: 'elena.fernandez@ejemplo.es',
-      tipo_entrada: 'Prensa',
+      tipo_entrada: 'VIP',
       codigo_unico: '',
       ha_entrado: '',
       hora_entrada: '',

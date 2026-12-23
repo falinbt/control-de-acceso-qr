@@ -112,7 +112,11 @@ export const UserPortal: React.FC<UserPortalProps> = ({
         const key = `${t.id}:${t.codigo_unico}`;
         const effectiveLogo = t.event.logo_url || logoUrl || DEFAULT_LOGO_URL;
         try {
-          next[key] = await generateBrandedQrDataUrl(t.codigo_unico, effectiveLogo, 520);
+          next[key] = await generateBrandedQrDataUrl(
+            t.qr_token || t.codigo_unico,
+            effectiveLogo,
+            520
+          );
         } catch {
           // ignore
         }

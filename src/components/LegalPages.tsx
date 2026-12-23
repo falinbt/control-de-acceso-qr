@@ -122,8 +122,8 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                 <ul className="list-disc space-y-1.5 pl-5">
                   <li>
                     <strong>Datos de asistentes cargados por el organizador:</strong> nombre,
-                    apellidos, correo electrónico, tipo de entrada (por ejemplo <em>Familia</em>,{' '}
-                    <em>Jefe</em>, <em>Jefa</em>, <em>Rover</em> u otro), código único QR, estado de
+                    apellidos, correo electrónico, DNI/teléfono opcionales, tipo de entrada (por ejemplo <em>Familia</em>,{' '}
+                    <em>Personal</em> u otro), etiquetas visuales, código único QR firmado, estado de
                     acceso (<code>SÍ</code>/<code>NO</code>) y hora exacta de entrada (
                     <code>HH:MM:SS</code>).
                   </li>
@@ -415,6 +415,18 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                         </td>
                         <td className="px-3.5 py-2.5">Persistente en navegador</td>
                         <td className="px-3.5 py-2.5 font-mono">Solo local (sin envío a red)</td>
+                      </tr>
+                      <tr>
+                        <td className="px-3.5 py-2.5 font-mono font-bold text-ink">
+                          entrada_qr_offline_v1
+                        </td>
+                        <td className="px-3.5 py-2.5">IndexedDB · Solo puerta offline</td>
+                        <td className="px-3.5 py-2.5">
+                          Caché cifrada con AES-256-GCM descargada voluntariamente por personal de
+                          puerta para validar accesos sin internet.
+                        </td>
+                        <td className="px-3.5 py-2.5">Hasta cerrar sesión</td>
+                        <td className="px-3.5 py-2.5 font-mono">Cifrado AES-256-GCM en dispositivo</td>
                       </tr>
                     </tbody>
                   </table>

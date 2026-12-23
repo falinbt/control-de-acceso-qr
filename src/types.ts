@@ -6,7 +6,23 @@ export interface Stats {
 
 export type LegalPageId = 'privacidad' | 'terminos' | 'cookies' | 'aviso-legal';
 
-export type AuthRole = 'admin' | 'event' | 'user' | null;
+export type AuthRole = 'admin' | 'manager' | 'event' | 'user' | null;
+
+export interface ManagerAccount {
+  id: number;
+  username: string;
+  display_name: string;
+  email: string;
+  logo_data_url: string;
+  active: boolean;
+  token_version: number;
+  must_change_password: boolean;
+  max_events: number;
+  expires_at: string;
+  is_expired: boolean;
+  events_count: number;
+  created_at: string;
+}
 
 export interface AuthState {
   authenticated: boolean;
@@ -14,6 +30,18 @@ export interface AuthState {
   allowedSlug: string | null;
   userEmail: string | null;
   emailVerified?: boolean;
+  manager?: ManagerAccount | null;
+}
+
+export type TagTone = 'brand' | 'valid' | 'warn' | 'invalid';
+
+export interface CustomTag {
+  id: number;
+  owner_manager_id: number | null;
+  nombre: string;
+  tone: TagTone;
+  is_default: boolean;
+  created_at?: string;
 }
 
 export interface EventItem {
@@ -26,6 +54,9 @@ export interface EventItem {
   ubicacion: string;
   logo_data_url?: string;
   effective_logo_url?: string;
+  owner_manager_id?: number | null;
+  owner_username?: string;
+  anti_passback_minutes?: number;
   created_at: string;
   has_password?: boolean;
   access_password?: string;
@@ -38,10 +69,18 @@ export interface Attendee {
   nombre: string;
   apellidos: string;
   email: string;
+  dni?: string;
+  telefono?: string;
   tipo_entrada: string;
+  etiquetas?: string[];
   codigo_unico: string;
+  qr_token?: string;
   ha_entrado: 'SÍ' | 'NO';
   hora_entrada: string;
+  entered_at_ts?: number | null;
+  last_scan_ts?: number | null;
+  revoked?: boolean;
+  revoked_reason?: string;
 }
 
 export interface AttendeesResponse {
@@ -58,10 +97,65 @@ export interface UploadResponse {
   stats: Stats;
 }
 
+export type ScanStatus =
+  | 'ALLOWED'
+  | 'ALREADY_USED'
+  | 'NOT_FOUND'
+  | 'INVALID_SIGNATURE'
+  | 'REVOKED'
+  | 'ANTI_PASSBACK'
+  | 'INSPECT';
+
 export interface ScanResponse {
-  status: 'ALLOWED' | 'ALREADY_USED' | 'NOT_FOUND';
+  status: ScanStatus;
   code: string;
+  signed?: boolean;
+  reason?: string;
+  offline?: boolean;
+  minutes_ago?: number | null;
+  retry_after_seconds?: number;
+  anti_passback_minutes?: number;
   attendee?: Attendee;
+  stats: Stats;
+}
+
+export interface OfflineBundle {
+  event: {
+    id: number;
+    slug: string;
+    titulo: string;
+    fecha: string;
+    ubicacion: string;
+    anti_passback_minutes: number;
+  };
+  publicKeyJwk: JsonWebKey;
+  downloadedAt: number;
+  stats: Stats;
+  attendees: Attendee[];
+}
+
+export interface PendingOfflineOp {
+  client_op_id: string;
+  slug: string;
+  op_type: 'ENTRY';
+  codigo_unico: string;
+  scanned_at_ts: number;
+  device_id: string;
+}
+
+export interface OfflineSyncSummary {
+  ok: boolean;
+  summary: {
+    processed: number;
+    applied: number;
+    skippedDuplicates: number;
+    conflicts: Array<{
+      codigo_unico: string;
+      attendee?: string;
+      reason: string;
+      message: string;
+    }>;
+  };
   stats: Stats;
 }
 
@@ -70,6 +164,7 @@ export interface EventSettings {
   fecha: string;
   event_date: string;
   ubicacion: string;
+  anti_passback_minutes?: number;
 }
 
 export interface UserTicket {
@@ -78,10 +173,15 @@ export interface UserTicket {
   nombre: string;
   apellidos: string;
   email: string;
+  dni?: string;
+  telefono?: string;
   tipo_entrada: string;
+  etiquetas?: string[];
   codigo_unico: string;
+  qr_token?: string;
   ha_entrado: 'SÍ' | 'NO';
   hora_entrada: string;
+  revoked?: boolean;
   is_expired: boolean;
   is_today: boolean;
   event: {

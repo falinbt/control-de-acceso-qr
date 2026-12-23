@@ -20,30 +20,41 @@ import {
   Mail,
   Send,
   CheckCircle2,
+  ShieldAlert,
 } from 'lucide-react';
-import type { EventItem, LegalPageId } from '../types';
+import type { CustomTag, EventItem, LegalPageId, ManagerAccount } from '../types';
 import {
   adminSendPasswordReset,
   createEvent,
   deleteEvent,
   fetchSmtpStatus,
   resetGlobalBrandLogo,
+  resetManagerBrandLogo,
   uploadGlobalBrandLogo,
+  uploadManagerBrandLogo,
 } from '../api';
 import type { ThemePreference } from '../utils/theme';
-import { BrandLogo } from './BrandLogo';
+import { BrandLogo, DEFAULT_LOGO_URL } from './BrandLogo';
 import { BrandingSection } from './BrandingSection';
+import { ManagersSection } from './ManagersSection';
+import { TagsManagerSection } from './TagsManagerSection';
+import { ChangePasswordModal } from './ChangePasswordModal';
 import { ThemeToggle } from './ThemeToggle';
 import { LegalFooter } from './LegalFooter';
 
 interface EventsMenuProps {
+  authRole: 'admin' | 'manager';
+  managerAccount: ManagerAccount | null;
   events: EventItem[];
+  customTags: CustomTag[];
   loading: boolean;
   globalLogoUrl: string;
   hasGlobalCustomLogo: boolean;
   themePreference: ThemePreference;
   onThemeChange: (next: ThemePreference) => void;
   onGlobalBrandChanged: (logoUrl: string, hasCustomLogo: boolean) => void;
+  onManagerUpdated: (manager: ManagerAccount) => void;
+  onTagsChanged: () => Promise<void>;
   onSelectEvent: (slug: string) => void;
   onEventsChanged: () => Promise<void>;
   onLogout: () => void;
@@ -51,24 +62,31 @@ interface EventsMenuProps {
 }
 
 export const EventsMenu: React.FC<EventsMenuProps> = ({
+  authRole,
+  managerAccount,
   events,
+  customTags,
   loading,
   globalLogoUrl,
   hasGlobalCustomLogo,
   themePreference,
   onThemeChange,
   onGlobalBrandChanged,
+  onManagerUpdated,
+  onTagsChanged,
   onSelectEvent,
   onEventsChanged,
   onLogout,
   onOpenLegal,
 }) => {
+  const isAdmin = authRole === 'admin';
   const [showCreateForm, setShowCreateForm] = useState(events.length === 0);
   const [titulo, setTitulo] = useState('');
   const [eventDate, setEventDate] = useState('');
   const [fecha, setFecha] = useState('');
   const [ubicacion, setUbicacion] = useState('');
   const [accessPassword, setAccessPassword] = useState('');
+  const [antiPassback, setAntiPassback] = useState('0');
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -77,8 +95,9 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
   const [copiedPassId, setCopiedPassId] = useState<number | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<EventItem | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
 
-  // Estado del bloque de restablecimiento de contraseña de usuarios
+  // Estado del bloque de restablecimiento de contraseña de asistentes (solo admin)
   const [smtpStatus, setSmtpStatus] = useState<{
     configured: boolean;
     sender: string;
@@ -93,10 +112,21 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
   const [copiedResetLink, setCopiedResetLink] = useState(false);
 
   useEffect(() => {
+    if (!isAdmin) return;
     fetchSmtpStatus()
       .then((res) => setSmtpStatus(res))
       .catch(() => {});
-  }, []);
+  }, [isAdmin]);
+
+  const effectiveOrgLogo =
+    (!isAdmin && managerAccount?.logo_data_url) || globalLogoUrl || DEFAULT_LOGO_URL;
+  const hasOrgCustomLogo = isAdmin
+    ? hasGlobalCustomLogo
+    : Boolean(managerAccount?.logo_data_url);
+
+  const reachedQuota =
+    !isAdmin &&
+    Boolean(managerAccount && managerAccount.max_events > 0 && events.length >= managerAccount.max_events);
 
   function generateRandomEventPassword() {
     const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
@@ -124,12 +154,14 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
         fecha: fecha.trim(),
         ubicacion: ubicacion.trim(),
         access_password: accessPassword.trim(),
+        anti_passback_minutes: Number.parseInt(antiPassback, 10) || 0,
       });
       setTitulo('');
       setEventDate('');
       setFecha('');
       setUbicacion('');
       setAccessPassword('');
+      setAntiPassback('0');
       setShowNewPassword(false);
       await onEventsChanged();
       onSelectEvent(res.event.slug);
@@ -196,15 +228,25 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
     }
   }
 
-  async function handleUploadGlobalLogo(file: File) {
-    const res = await uploadGlobalBrandLogo(file);
-    onGlobalBrandChanged(res.logoUrl, res.hasCustomLogo);
+  async function handleUploadBrand(file: File) {
+    if (isAdmin) {
+      const res = await uploadGlobalBrandLogo(file);
+      onGlobalBrandChanged(res.logoUrl, res.hasCustomLogo);
+    } else {
+      const res = await uploadManagerBrandLogo(file);
+      onManagerUpdated(res.manager);
+    }
     await onEventsChanged();
   }
 
-  async function handleResetGlobalLogo() {
-    const res = await resetGlobalBrandLogo();
-    onGlobalBrandChanged(res.logoUrl, res.hasCustomLogo);
+  async function handleResetBrand() {
+    if (isAdmin) {
+      const res = await resetGlobalBrandLogo();
+      onGlobalBrandChanged(res.logoUrl, res.hasCustomLogo);
+    } else {
+      const res = await resetManagerBrandLogo();
+      onManagerUpdated(res.manager);
+    }
     await onEventsChanged();
   }
 
@@ -214,18 +256,30 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
       <header className="sticky top-0 z-20 border-b border-line bg-bg/95 backdrop-blur-md">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6 lg:px-8">
           <div className="flex items-center gap-3">
-            <BrandLogo src={globalLogoUrl} size="md" />
+            <BrandLogo src={effectiveOrgLogo} size="md" />
             <div>
               <h1 className="text-base leading-tight font-extrabold tracking-tight text-ink sm:text-lg">
                 Control de Acceso QR
               </h1>
               <p className="text-xs font-medium text-muted">
-                Panel de administración · Gestión de eventos
+                {isAdmin
+                  ? 'Administrador principal · Todos los eventos'
+                  : `Organizador @${managerAccount?.username || ''} · ${managerAccount?.display_name || ''}`}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {!isAdmin && managerAccount && (
+              <button
+                type="button"
+                onClick={() => setShowChangePasswordModal(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-surface px-3 py-2 text-xs font-bold text-ink transition hover:bg-brand-soft"
+              >
+                <KeyRound className="h-3.5 w-3.5 text-brand-accent" />
+                Cambiar clave
+              </button>
+            )}
             <ThemeToggle preference={themePreference} onChange={onThemeChange} />
             <button
               type="button"
@@ -244,31 +298,48 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
         <section className="rounded-3xl bg-brand p-6 text-on-brand sm:p-8">
           <div className="flex flex-col gap-5 md:flex-row md:items-center md:justify-between">
             <div>
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold text-white">
-                Panel de administración
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold text-white">
+                  {isAdmin ? 'Panel de administración' : 'Panel de organizador'}
+                </span>
+                {!isAdmin && managerAccount && managerAccount.max_events > 0 && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold text-white">
+                    Eventos: {events.length} / {managerAccount.max_events}
+                  </span>
+                )}
+                {!isAdmin && managerAccount?.expires_at && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold text-white">
+                    Válido hasta: {managerAccount.expires_at}
+                  </span>
+                )}
+              </div>
               <h2 className="mt-3 text-2xl font-extrabold tracking-tight sm:text-3xl">
                 Selecciona un evento o crea uno nuevo
               </h2>
               <p className="mt-1.5 max-w-2xl text-sm text-white/85">
-                Cada evento dispone de su propia URL (<code>/evento/nombre</code>), listado de
-                asistentes en Excel, entradas con QR personalizado y lector de acceso en puerta.
+                Cada evento dispone de su propia URL (<code>/evento/nombre</code>), entradas QR con
+                firma criptográfica ES256 verificable offline, etiquetas visuales y lector en puerta.
               </p>
             </div>
 
             <button
               type="button"
+              disabled={reachedQuota}
               onClick={() => setShowCreateForm((prev) => !prev)}
-              className="inline-flex shrink-0 items-center justify-center gap-2 rounded-2xl bg-white px-5 py-3.5 text-sm font-bold text-[#003DA5] transition hover:bg-[#EAF1FB] active:scale-[0.99]"
+              className="inline-flex shrink-0 items-center justify-center gap-2 rounded-2xl bg-white px-5 py-3.5 text-sm font-bold text-[#003DA5] transition hover:bg-[#EAF1FB] active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-55"
             >
               <PlusCircle className="h-5 w-5" />
-              {showCreateForm ? 'Ocultar formulario' : 'Crear nuevo evento'}
+              {reachedQuota
+                ? 'Límite de eventos alcanzado'
+                : showCreateForm
+                  ? 'Ocultar formulario'
+                  : 'Crear nuevo evento'}
             </button>
           </div>
         </section>
 
         {/* Menú de creación de nuevo evento */}
-        {(showCreateForm || events.length === 0) && (
+        {(showCreateForm || events.length === 0) && !reachedQuota && (
           <section className="rounded-2xl border border-line bg-surface p-5 sm:p-6">
             <h3 className="flex items-center gap-2 text-lg font-bold text-ink">
               <PlusCircle className="h-5 w-5 text-brand-accent" />
@@ -280,7 +351,7 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
             </p>
 
             <form onSubmit={handleCreate} className="mt-4 space-y-4">
-              <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-4">
+              <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-5">
                 <div>
                   <label
                     htmlFor="new-event-titulo"
@@ -323,7 +394,7 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                     className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-muted"
                   >
                     <Calendar className="h-3.5 w-3.5 text-brand-accent" />
-                    Texto de Fecha y Hora (opcional)
+                    Texto Fecha y Hora
                   </label>
                   <input
                     id="new-event-fecha"
@@ -341,7 +412,7 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                     className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-muted"
                   >
                     <MapPin className="h-3.5 w-3.5 text-brand-accent" />
-                    Lugar / Ubicación (opcional)
+                    Ubicación
                   </label>
                   <input
                     id="new-event-ubicacion"
@@ -350,6 +421,25 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                     onChange={(e) => setUbicacion(e.target.value)}
                     placeholder="Ej. Auditorio Municipal"
                     className="w-full rounded-xl border border-line bg-bg px-3.5 py-2.5 text-sm text-ink placeholder:text-muted/70 focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="new-event-ap"
+                    className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-muted"
+                  >
+                    <ShieldAlert className="h-3.5 w-3.5 text-brand-accent" />
+                    Anti-passback (min)
+                  </label>
+                  <input
+                    id="new-event-ap"
+                    type="number"
+                    min={0}
+                    max={1440}
+                    value={antiPassback}
+                    onChange={(e) => setAntiPassback(e.target.value)}
+                    className="w-full rounded-xl border border-line bg-bg px-3.5 py-2.5 text-sm text-ink focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
                   />
                 </div>
               </div>
@@ -363,12 +453,12 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                       className="mb-1 flex items-center gap-1.5 text-xs font-bold text-ink"
                     >
                       <KeyRound className="h-4 w-4 text-brand-accent" />
-                      Contraseña exclusiva de acceso a este evento (opcional)
+                      Código / contraseña exclusiva de puerta para este evento (opcional)
                     </label>
                     <p className="mb-2 text-xs text-muted">
-                      Si defines una contraseña aquí, los gestores de puerta que la introduzcan
-                      entrarán <strong>únicamente a este evento</strong> y no podrán ver ni cambiar
-                      a otros eventos.
+                      Quien introduzca este código en &quot;Organizador / Puerta → Código
+                      evento&quot; entrará <strong>únicamente a este evento</strong> y no podrá ver
+                      ni cambiar a otros eventos.
                     </p>
                     <div className="relative">
                       <input
@@ -376,7 +466,7 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                         type={showNewPassword ? 'text' : 'password'}
                         value={accessPassword}
                         onChange={(e) => setAccessPassword(e.target.value)}
-                        placeholder="Ej. primavera2026 (dejar vacío si solo entra el admin)"
+                        placeholder="Ej. primavera2026 (opcional)"
                         autoComplete="new-password"
                         className="w-full rounded-xl border border-line bg-bg py-2.5 pr-11 pl-3.5 font-mono text-sm font-semibold text-ink placeholder:font-sans placeholder:font-normal placeholder:text-muted/70 focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
                       />
@@ -431,7 +521,7 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
         <section className="space-y-4">
           <div className="flex items-center justify-between">
             <h3 className="text-lg font-bold text-ink">
-              Eventos disponibles ({events.length})
+              {isAdmin ? `Todos los eventos (${events.length})` : `Mis eventos (${events.length})`}
             </h3>
           </div>
 
@@ -456,7 +546,7 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                   ev.stats.total > 0
                     ? Math.round((ev.stats.entered / ev.stats.total) * 100)
                     : 0;
-                const cardLogo = ev.effective_logo_url || globalLogoUrl;
+                const cardLogo = ev.effective_logo_url || effectiveOrgLogo;
                 return (
                   <article
                     key={ev.id}
@@ -468,9 +558,16 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                           {ev.logo_data_url && (
                             <BrandLogo src={cardLogo} alt={ev.titulo} size="sm" />
                           )}
-                          <h4 className="truncate text-lg leading-snug font-bold text-ink">
-                            {ev.titulo}
-                          </h4>
+                          <div className="min-w-0">
+                            <h4 className="truncate text-lg leading-snug font-bold text-ink">
+                              {ev.titulo}
+                            </h4>
+                            {isAdmin && ev.owner_username && (
+                              <span className="text-[11px] font-semibold text-brand-accent">
+                                Gestor: @{ev.owner_username}
+                              </span>
+                            )}
+                          </div>
                         </div>
                         <button
                           type="button"
@@ -538,9 +635,6 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                               onClick={() =>
                                 setRevealedPassId((prev) => (prev === ev.id ? null : ev.id))
                               }
-                              title={
-                                revealedPassId === ev.id ? 'Ocultar clave' : 'Ver clave del evento'
-                              }
                               className="rounded-md p-1 text-muted hover:bg-brand-soft hover:text-ink"
                             >
                               {revealedPassId === ev.id ? (
@@ -552,7 +646,6 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                             <button
                               type="button"
                               onClick={() => handleCopyEventPassword(ev.id, ev.access_password!)}
-                              title="Copiar clave del evento"
                               className="rounded-md p-1 text-muted hover:bg-brand-soft hover:text-ink"
                             >
                               {copiedPassId === ev.id ? (
@@ -565,7 +658,7 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                         </div>
                       ) : (
                         <p className="mt-2 px-1 text-[11px] font-medium text-muted">
-                          Sin clave exclusiva (solo acceso de administrador)
+                          Sin código de puerta (acceso con tu usuario)
                         </p>
                       )}
 
@@ -604,125 +697,154 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
           )}
         </section>
 
-        {/* Personalización de marca global (White-Label por defecto) */}
+        {/* Gestión de Gestores / Organizadores (SOLO ADMIN) */}
+        {isAdmin && <ManagersSection />}
+
+        {/* Etiquetas personalizadas permanentes (propias de admin o del gestor) */}
+        <TagsManagerSection tags={customTags} onTagsChanged={onTagsChanged} />
+
+        {/* Personalización de marca (global para admin, o propia de la empresa del gestor) */}
         <BrandingSection
-          title="Personalización de marca (Logo oficial de tu empresa)"
-          description="Este logo se mostrará en la pantalla de inicio, la cabecera general, el portal de asistentes y dentro de los códigos QR de todos los eventos que no tengan un logo propio."
-          currentLogoUrl={globalLogoUrl}
-          hasCustomLogo={hasGlobalCustomLogo}
-          onUploadLogo={handleUploadGlobalLogo}
-          onResetLogo={handleResetGlobalLogo}
+          title={
+            isAdmin
+              ? 'Personalización de marca (Logo oficial global)'
+              : 'Personalización de marca de tu empresa'
+          }
+          description={
+            isAdmin
+              ? 'Este logo se mostrará por defecto en la pantalla de inicio y en los eventos que no tengan logo propio.'
+              : 'Este logo se aplicará automáticamente en la cabecera, el escáner y dentro de los QR de todos TUS eventos sin afectar a otros organizadores.'
+          }
+          currentLogoUrl={effectiveOrgLogo}
+          hasCustomLogo={hasOrgCustomLogo}
+          onUploadLogo={handleUploadBrand}
+          onResetLogo={handleResetBrand}
         />
 
-        {/* Bloque de administrador: Restablecer contraseña de un usuario asistente */}
-        <section className="rounded-2xl border border-line bg-surface p-5 sm:p-6">
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <h3 className="flex items-center gap-2 text-lg font-bold text-ink">
-                <Mail className="h-5 w-5 text-brand-accent" />
-                Restablecer contraseña de un usuario
-              </h3>
-              <p className="mt-1 text-sm text-muted">
-                Si un asistente olvidó la contraseña de su cuenta, introduce su correo electrónico y
-                le enviaremos un enlace seguro (válido 1 hora) para crear una nueva.
-              </p>
-            </div>
-
-            {smtpStatus && (
-              <span
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold ${
-                  smtpStatus.configured
-                    ? 'border-sem-valid/30 bg-sem-valid/10 text-sem-valid'
-                    : 'border-sem-warn/30 bg-sem-warn/10 text-sem-warn'
-                }`}
-              >
-                <Mail className="h-3.5 w-3.5" />
-                {smtpStatus.configured
-                  ? `Gmail activo (${smtpStatus.sender})`
-                  : 'Gmail SMTP pendiente de configurar'}
-              </span>
-            )}
-          </div>
-
-          <form
-            onSubmit={handleSendPasswordReset}
-            className="mt-4 flex flex-col gap-2.5 sm:flex-row"
-          >
-            <input
-              type="email"
-              required
-              value={resetEmail}
-              onChange={(e) => setResetEmail(e.target.value)}
-              placeholder="Correo electrónico del usuario (ej. familia@correo.com)"
-              className="flex-1 rounded-xl border border-line bg-bg px-4 py-3 text-sm text-ink placeholder:text-muted/70 focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
-            />
-            <button
-              type="submit"
-              disabled={sendingReset || !resetEmail.trim()}
-              className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-brand px-5 py-3 text-sm font-bold text-on-brand transition hover:bg-brand-hover active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
-            >
-              <Send className="h-4 w-4" />
-              {sendingReset ? 'Enviando...' : 'Enviar correo de restablecimiento'}
-            </button>
-          </form>
-
-          {resetResult && (
-            <div
-              className={`mt-4 space-y-2.5 rounded-xl border px-4 py-3 text-sm font-medium ${
-                resetResult.type === 'success'
-                  ? 'border-sem-valid/30 bg-sem-valid/10 text-ink'
-                  : resetResult.type === 'warn'
-                    ? 'border-sem-warn/30 bg-sem-warn/10 text-ink'
-                    : 'border-sem-invalid/30 bg-sem-invalid/10 text-sem-invalid'
-              }`}
-            >
-              <div className="flex items-start gap-2">
-                {resetResult.type === 'success' ? (
-                  <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-sem-valid" />
-                ) : (
-                  <AlertTriangle
-                    className={`mt-0.5 h-5 w-5 shrink-0 ${
-                      resetResult.type === 'warn' ? 'text-sem-warn' : 'text-sem-invalid'
-                    }`}
-                  />
-                )}
-                <span>{resetResult.message}</span>
+        {/* Restablecer contraseña de un asistente (SOLO ADMIN) */}
+        {isAdmin && (
+          <section className="rounded-2xl border border-line bg-surface p-5 sm:p-6">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h3 className="flex items-center gap-2 text-lg font-bold text-ink">
+                  <Mail className="h-5 w-5 text-brand-accent" />
+                  Restablecer contraseña de un asistente
+                </h3>
+                <p className="mt-1 text-sm text-muted">
+                  Si un asistente olvidó la contraseña de su portal &quot;Mis Entradas&quot;,
+                  introduce su correo y le enviaremos un enlace seguro (válido 1 hora).
+                </p>
               </div>
 
-              {resetResult.resetUrl && (
-                <div className="flex flex-col gap-2 rounded-lg border border-line bg-bg p-2.5 sm:flex-row sm:items-center sm:justify-between">
-                  <code className="truncate font-mono text-xs text-ink">
-                    {resetResult.resetUrl}
-                  </code>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(resetResult.resetUrl!).catch(() => {});
-                      setCopiedResetLink(true);
-                      setTimeout(() => setCopiedResetLink(false), 1800);
-                    }}
-                    className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-brand px-3 py-1.5 text-xs font-bold text-on-brand hover:bg-brand-hover"
-                  >
-                    {copiedResetLink ? (
-                      <>
-                        <Check className="h-3.5 w-3.5" />
-                        Enlace copiado
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="h-3.5 w-3.5" />
-                        Copiar enlace
-                      </>
-                    )}
-                  </button>
-                </div>
+              {smtpStatus && (
+                <span
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold ${
+                    smtpStatus.configured
+                      ? 'border-sem-valid/30 bg-sem-valid/10 text-sem-valid'
+                      : 'border-sem-warn/30 bg-sem-warn/10 text-sem-warn'
+                  }`}
+                >
+                  <Mail className="h-3.5 w-3.5" />
+                  {smtpStatus.configured
+                    ? `Gmail activo (${smtpStatus.sender})`
+                    : 'Gmail SMTP pendiente de configurar'}
+                </span>
               )}
             </div>
-          )}
-        </section>
+
+            <form
+              onSubmit={handleSendPasswordReset}
+              className="mt-4 flex flex-col gap-2.5 sm:flex-row"
+            >
+              <input
+                type="email"
+                required
+                value={resetEmail}
+                onChange={(e) => setResetEmail(e.target.value)}
+                placeholder="Correo electrónico del asistente (ej. familia@correo.com)"
+                className="flex-1 rounded-xl border border-line bg-bg px-4 py-3 text-sm text-ink placeholder:text-muted/70 focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={sendingReset || !resetEmail.trim()}
+                className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-brand px-5 py-3 text-sm font-bold text-on-brand transition hover:bg-brand-hover active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <Send className="h-4 w-4" />
+                {sendingReset ? 'Enviando...' : 'Enviar correo de restablecimiento'}
+              </button>
+            </form>
+
+            {resetResult && (
+              <div
+                className={`mt-4 space-y-2.5 rounded-xl border px-4 py-3 text-sm font-medium ${
+                  resetResult.type === 'success'
+                    ? 'border-sem-valid/30 bg-sem-valid/10 text-ink'
+                    : resetResult.type === 'warn'
+                      ? 'border-sem-warn/30 bg-sem-warn/10 text-ink'
+                      : 'border-sem-invalid/30 bg-sem-invalid/10 text-sem-invalid'
+                }`}
+              >
+                <div className="flex items-start gap-2">
+                  {resetResult.type === 'success' ? (
+                    <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-sem-valid" />
+                  ) : (
+                    <AlertTriangle
+                      className={`mt-0.5 h-5 w-5 shrink-0 ${
+                        resetResult.type === 'warn' ? 'text-sem-warn' : 'text-sem-invalid'
+                      }`}
+                    />
+                  )}
+                  <span>{resetResult.message}</span>
+                </div>
+
+                {resetResult.resetUrl && (
+                  <div className="flex flex-col gap-2 rounded-lg border border-line bg-bg p-2.5 sm:flex-row sm:items-center sm:justify-between">
+                    <code className="truncate font-mono text-xs text-ink">
+                      {resetResult.resetUrl}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(resetResult.resetUrl!).catch(() => {});
+                        setCopiedResetLink(true);
+                        setTimeout(() => setCopiedResetLink(false), 1800);
+                      }}
+                      className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-brand px-3 py-1.5 text-xs font-bold text-on-brand hover:bg-brand-hover"
+                    >
+                      {copiedResetLink ? (
+                        <>
+                          <Check className="h-3.5 w-3.5" />
+                          Enlace copiado
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3.5 w-3.5" />
+                          Copiar enlace
+                        </>
+                      )}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        )}
       </main>
 
       <LegalFooter onOpenLegal={onOpenLegal} />
+
+      {/* Modal obligatorio o voluntario de cambio de contraseña del gestor */}
+      {!isAdmin && managerAccount && (managerAccount.must_change_password || showChangePasswordModal) && (
+        <ChangePasswordModal
+          mandatory={managerAccount.must_change_password}
+          username={managerAccount.username}
+          onSuccess={(updated) => {
+            onManagerUpdated(updated);
+            setShowChangePasswordModal(false);
+          }}
+          onClose={() => setShowChangePasswordModal(false)}
+        />
+      )}
 
       {/* Modal de confirmación para eliminar un evento */}
       {deleteTarget && (

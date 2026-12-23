@@ -8,6 +8,19 @@ import {
   getGlobalBrandLogo,
   setGlobalBrandLogo,
   setEventLogoBySlug,
+  listManagers,
+  findManagerById,
+  authenticateManager,
+  verifyManagerSessionLive,
+  createManager,
+  updateManager,
+  resetManagerPassword,
+  changeManagerOwnPassword,
+  setManagerLogo,
+  deleteManager,
+  listCustomTags,
+  createCustomTag,
+  deleteCustomTag,
   listEvents,
   getEventBySlug,
   findEventByAccessPassword,
@@ -16,9 +29,12 @@ import {
   deleteEventBySlug,
   listAttendees,
   getAllAttendees,
+  searchAttendeesForDoor,
   importAttendees,
   createAttendee,
   validateAndCheckIn,
+  getOfflineEventBundle,
+  syncOfflineOperations,
   toggleAttendeeStatus,
   clearAllAttendees,
   findUserById,
@@ -42,13 +58,15 @@ import {
   buildTemplateBuffer,
 } from './excel.js';
 import {
+  getAppUsername,
   verifyPassword,
+  verifyAdminCredentials,
   createSessionToken,
   getSessionFromRequest,
   canAccessEvent,
   buildSessionCookieHeader,
-  requireAuth,
   requireAdmin,
+  requireOrganizer,
   requireStaff,
   requireUser,
   createRateLimiter,
@@ -204,9 +222,45 @@ async function buildQrZipBuffer(attendees, eventSettings) {
   });
 }
 
+/** Middleware de autenticación con comprobación en vivo de revocación para gestores */
+async function requireAuth(req, res, next) {
+  try {
+    const session = getSessionFromRequest(req);
+    if (!session) {
+      res.status(401).json({
+        error: 'Acceso restringido. Inicia sesión para continuar.',
+        code: 'UNAUTHORIZED',
+      });
+      return;
+    }
+
+    if (session.role === 'manager') {
+      const liveManager = await verifyManagerSessionLive(
+        session.managerId,
+        session.tokenVersion
+      );
+      if (!liveManager) {
+        res.setHeader('Set-Cookie', buildSessionCookieHeader(req, '', true));
+        res.status(401).json({
+          error: 'Tu sesión de gestor ha sido revocada, actualizada o ha caducado.',
+          code: 'SESSION_REVOKED',
+        });
+        return;
+      }
+      req.manager = liveManager;
+    }
+
+    req.session = session;
+    next();
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Error al verificar sesión.' });
+  }
+}
+
 async function resolveEventMiddleware(req, res, next) {
   try {
-    const includePassword = req.session?.role === 'admin';
+    const includePassword =
+      req.session?.role === 'admin' || req.session?.role === 'manager';
     const event = await getEventBySlug(req.params.slug, includePassword);
     if (!event) {
       res.status(404).json({ error: 'Evento no encontrado.' });
@@ -288,6 +342,35 @@ app.get('/api/auth/status', async (req, res) => {
         allowedSlug: null,
         userEmail: null,
         emailVerified: false,
+        manager: null,
+      });
+      return;
+    }
+
+    if (session.role === 'manager') {
+      const liveManager = await verifyManagerSessionLive(
+        session.managerId,
+        session.tokenVersion
+      );
+      if (!liveManager) {
+        res.setHeader('Set-Cookie', buildSessionCookieHeader(req, '', true));
+        res.json({
+          authenticated: false,
+          role: null,
+          allowedSlug: null,
+          userEmail: null,
+          emailVerified: false,
+          manager: null,
+        });
+        return;
+      }
+      res.json({
+        authenticated: true,
+        role: 'manager',
+        allowedSlug: null,
+        userEmail: null,
+        emailVerified: true,
+        manager: liveManager,
       });
       return;
     }
@@ -302,6 +385,7 @@ app.get('/api/auth/status', async (req, res) => {
           allowedSlug: null,
           userEmail: null,
           emailVerified: false,
+          manager: null,
         });
         return;
       }
@@ -311,6 +395,7 @@ app.get('/api/auth/status', async (req, res) => {
         allowedSlug: ev.slug,
         userEmail: null,
         emailVerified: true,
+        manager: null,
       });
       return;
     }
@@ -325,6 +410,7 @@ app.get('/api/auth/status', async (req, res) => {
           allowedSlug: null,
           userEmail: null,
           emailVerified: false,
+          manager: null,
         });
         return;
       }
@@ -334,6 +420,7 @@ app.get('/api/auth/status', async (req, res) => {
         allowedSlug: null,
         userEmail: user.email,
         emailVerified: user.email_verified,
+        manager: null,
       });
       return;
     }
@@ -344,21 +431,100 @@ app.get('/api/auth/status', async (req, res) => {
       allowedSlug: null,
       userEmail: null,
       emailVerified: true,
+      manager: {
+        id: 0,
+        username: getAppUsername(),
+        display_name: 'Administrador',
+        email: '',
+        logo_data_url: '',
+        active: true,
+        token_version: 1,
+        must_change_password: false,
+        max_events: 0,
+        expires_at: '',
+        is_expired: false,
+        events_count: 0,
+        created_at: '',
+      },
     });
   } catch (err) {
     res.status(500).json({ error: err.message || 'Error al verificar la sesión.' });
   }
 });
 
-// Login de Organizador (Admin) o Contraseña Exclusiva de Evento
+// Login de Organizador (Admin / Gestor con usuario+clave) o Contraseña Exclusiva de Evento
 app.post('/api/auth/login', authLoginLimiter, async (req, res) => {
   try {
+    const username = String(req.body?.username ?? '').trim();
     const password = String(req.body?.password ?? '');
     if (!password.trim()) {
       res.status(401).json({ error: 'Introduce una contraseña.' });
       return;
     }
 
+    // Modo Usuario + Contraseña (Admin o Gestor aprobado)
+    if (username) {
+      if (verifyAdminCredentials(username, password)) {
+        const token = createSessionToken({ role: 'admin' });
+        res.setHeader('Set-Cookie', buildSessionCookieHeader(req, token, false));
+        res.json({
+          ok: true,
+          authenticated: true,
+          role: 'admin',
+          allowedSlug: null,
+          userEmail: null,
+          emailVerified: true,
+          manager: {
+            id: 0,
+            username: getAppUsername(),
+            display_name: 'Administrador',
+            email: '',
+            logo_data_url: '',
+            active: true,
+            token_version: 1,
+            must_change_password: false,
+            max_events: 0,
+            expires_at: '',
+            is_expired: false,
+            events_count: 0,
+            created_at: '',
+          },
+        });
+        return;
+      }
+
+      const managerResult = await authenticateManager(username, password);
+      if (managerResult.ok && managerResult.manager) {
+        const m = managerResult.manager;
+        const token = createSessionToken({
+          role: 'manager',
+          managerId: m.id,
+          managerUsername: m.username,
+          tokenVersion: m.token_version,
+        });
+        res.setHeader('Set-Cookie', buildSessionCookieHeader(req, token, false));
+        res.json({
+          ok: true,
+          authenticated: true,
+          role: 'manager',
+          allowedSlug: null,
+          userEmail: null,
+          emailVerified: true,
+          manager: m,
+        });
+        return;
+      }
+
+      if (managerResult.reason === 'REVOKED' || managerResult.reason === 'EXPIRED') {
+        res.status(403).json({ error: managerResult.error });
+        return;
+      }
+
+      res.status(401).json({ error: 'Usuario o contraseña incorrectos.' });
+      return;
+    }
+
+    // Modo Código / Contraseña exclusiva de evento (o retrocompatibilidad admin solo con password)
     if (verifyPassword(password)) {
       const token = createSessionToken({ role: 'admin' });
       res.setHeader('Set-Cookie', buildSessionCookieHeader(req, token, false));
@@ -369,6 +535,7 @@ app.post('/api/auth/login', authLoginLimiter, async (req, res) => {
         allowedSlug: null,
         userEmail: null,
         emailVerified: true,
+        manager: null,
       });
       return;
     }
@@ -388,11 +555,12 @@ app.post('/api/auth/login', authLoginLimiter, async (req, res) => {
         allowedSlug: matchedEvent.slug,
         userEmail: null,
         emailVerified: true,
+        manager: null,
       });
       return;
     }
 
-    res.status(401).json({ error: 'Contraseña incorrecta. Inténtalo de nuevo.' });
+    res.status(401).json({ error: 'Código o contraseña incorrectos. Inténtalo de nuevo.' });
   } catch (err) {
     res.status(500).json({ error: err.message || 'Error al iniciar sesión.' });
   }
@@ -765,20 +933,227 @@ app.get('/api/attendees/template', requireAuth, requireStaff, async (_req, res) 
   }
 });
 
-// --- GESTIÓN DE EVENTOS (SOLO ADMIN) ---
+// --- ADMINISTRACIÓN DE CUENTAS DE GESTORES (SOLO ADMIN) ---
 
-app.get('/api/events', requireAuth, requireAdmin, async (_req, res) => {
+app.get('/api/admin/managers', requireAuth, requireAdmin, async (_req, res) => {
   try {
-    const events = await listEvents(true);
+    const managers = await listManagers();
+    res.json({ managers });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Error al cargar los gestores.' });
+  }
+});
+
+app.post('/api/admin/managers', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const manager = await createManager(req.body || {});
+    const origin = getAppOrigin(req);
+    const initialPass = String(req.body?.password ?? '');
+    const welcomeMessage = [
+      `Hola ${manager.display_name || manager.username},`,
+      '',
+      'Tu cuenta de Organizador / Gestor de Entradas QR ya está activa.',
+      '',
+      `• Acceso web: ${origin}`,
+      `• Pestaña: "Organizador / Puerta" → "Usuario y contraseña"`,
+      `• Usuario: ${manager.username}`,
+      `• Contraseña inicial: ${initialPass}`,
+      manager.max_events > 0 ? `• Límite de eventos: ${manager.max_events}` : null,
+      manager.expires_at ? `• Acceso válido hasta: ${manager.expires_at}` : null,
+      '',
+      manager.must_change_password
+        ? 'Al iniciar sesión por primera vez, la app te pedirá cambiar esta contraseña por una privada tuya.'
+        : 'Puedes cambiar tu contraseña en cualquier momento desde tu panel.',
+    ]
+      .filter((line) => line !== null)
+      .join('\n');
+
+    res.status(201).json({ ok: true, manager, welcomeMessage });
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'No se pudo crear el gestor.' });
+  }
+});
+
+app.patch('/api/admin/managers/:id', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const updated = await updateManager(req.params.id, req.body || {});
+    if (!updated) {
+      res.status(404).json({ error: 'Gestor no encontrado.' });
+      return;
+    }
+    res.json({ ok: true, manager: updated });
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'No se pudo actualizar el gestor.' });
+  }
+});
+
+app.post('/api/admin/managers/:id/reset-password', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const newPass = String(req.body?.password ?? '');
+    const mustChange = req.body?.must_change_password !== false;
+    const updated = await resetManagerPassword(req.params.id, newPass, mustChange);
+    if (!updated) {
+      res.status(404).json({ error: 'Gestor no encontrado.' });
+      return;
+    }
+    const origin = getAppOrigin(req);
+    const welcomeMessage = [
+      `Hola ${updated.display_name || updated.username},`,
+      '',
+      'Se ha restablecido la contraseña de tu cuenta de Gestor de Entradas QR:',
+      `• Acceso web: ${origin}`,
+      `• Usuario: ${updated.username}`,
+      `• Nueva contraseña temporal: ${newPass}`,
+      mustChange ? 'Al entrar deberás elegir una contraseña personal nueva.' : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    res.json({ ok: true, manager: updated, welcomeMessage });
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'No se pudo restablecer la contraseña.' });
+  }
+});
+
+app.delete('/api/admin/managers/:id', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const deleted = await deleteManager(req.params.id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Gestor no encontrado.' });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'No se pudo eliminar el gestor.' });
+  }
+});
+
+// --- AJUSTES PROPIOS DEL GESTOR (CONTRASEÑA Y MARCA PROPIA) ---
+
+app.post('/api/manager/change-password', requireAuth, async (req, res) => {
+  try {
+    if (req.session.role !== 'manager') {
+      res.status(403).json({ error: 'Esta acción solo aplica a cuentas de gestor.' });
+      return;
+    }
+    const updated = await changeManagerOwnPassword(
+      req.session.managerId,
+      req.body?.currentPassword,
+      req.body?.newPassword
+    );
+    const newToken = createSessionToken({
+      role: 'manager',
+      managerId: updated.id,
+      managerUsername: updated.username,
+      tokenVersion: updated.token_version,
+    });
+    res.setHeader('Set-Cookie', buildSessionCookieHeader(req, newToken, false));
+    res.json({ ok: true, manager: updated });
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'No se pudo cambiar la contraseña.' });
+  }
+});
+
+app.post('/api/manager/logo', requireAuth, (req, res) => {
+  if (req.session.role !== 'manager') {
+    res.status(403).json({ error: 'Solo disponible para cuentas de gestor.' });
+    return;
+  }
+  logoUpload.single('logo')(req, res, async (uploadErr) => {
+    if (uploadErr) {
+      res.status(400).json({ error: uploadErr.message || 'Error al subir el logo (máx. 2 MB).' });
+      return;
+    }
+    if (!req.file) {
+      res.status(400).json({ error: 'Debes seleccionar una imagen de logo (PNG, JPG, WEBP o SVG).' });
+      return;
+    }
+    try {
+      const dataUrl = convertLogoFileToDataUrl(req.file);
+      const updated = await setManagerLogo(req.session.managerId, dataUrl);
+      res.json({ ok: true, logoUrl: dataUrl, hasCustomLogo: true, manager: updated });
+    } catch (err) {
+      res.status(400).json({ error: err.message || 'No se pudo guardar el logo.' });
+    }
+  });
+});
+
+app.delete('/api/manager/logo', requireAuth, async (req, res) => {
+  try {
+    if (req.session.role !== 'manager') {
+      res.status(403).json({ error: 'Solo disponible para cuentas de gestor.' });
+      return;
+    }
+    const updated = await setManagerLogo(req.session.managerId, '');
+    const globalLogo = await getGlobalBrandLogo();
+    res.json({
+      ok: true,
+      logoUrl: globalLogo || '/logo.png',
+      hasCustomLogo: false,
+      manager: updated,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Error al restaurar el logo.' });
+  }
+});
+
+// --- ETIQUETAS PERSONALIZADAS PERMANENTES ---
+
+app.get('/api/tags', requireAuth, requireStaff, async (req, res) => {
+  try {
+    const ownerId = req.session.role === 'manager' ? req.session.managerId : null;
+    const tags = await listCustomTags(ownerId);
+    res.json({ tags });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Error al cargar etiquetas.' });
+  }
+});
+
+app.post('/api/tags', requireAuth, requireOrganizer, async (req, res) => {
+  try {
+    const ownerId = req.session.role === 'manager' ? req.session.managerId : null;
+    const tag = await createCustomTag({
+      ownerManagerId: ownerId,
+      nombre: req.body?.nombre,
+      tone: req.body?.tone,
+    });
+    res.status(201).json({ ok: true, tag });
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'No se pudo crear la etiqueta.' });
+  }
+});
+
+app.delete('/api/tags/:id', requireAuth, requireOrganizer, async (req, res) => {
+  try {
+    const ownerId = req.session.role === 'manager' ? req.session.managerId : null;
+    const isAdmin = req.session.role === 'admin';
+    const deleted = await deleteCustomTag(req.params.id, ownerId, isAdmin);
+    if (!deleted) {
+      res.status(404).json({ error: 'Etiqueta no encontrada.' });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'No se pudo eliminar la etiqueta.' });
+  }
+});
+
+// --- GESTIÓN DE EVENTOS (ADMIN Y GESTORES AUTORIZADOS) ---
+
+app.get('/api/events', requireAuth, requireOrganizer, async (req, res) => {
+  try {
+    const ownerId = req.session.role === 'manager' ? req.session.managerId : null;
+    const events = await listEvents(true, ownerId);
     res.json({ events });
   } catch (err) {
     res.status(500).json({ error: err.message || 'Error al cargar los eventos.' });
   }
 });
 
-app.post('/api/events', requireAuth, requireAdmin, async (req, res) => {
+app.post('/api/events', requireAuth, requireOrganizer, async (req, res) => {
   try {
-    const event = await createEvent(req.body || {});
+    const ownerId = req.session.role === 'manager' ? req.session.managerId : null;
+    const event = await createEvent(req.body || {}, ownerId);
     res.status(201).json({ ok: true, event });
   } catch (err) {
     res.status(400).json({ error: err.message || 'Error al crear el evento.' });
@@ -796,8 +1171,12 @@ app.put('/api/events/:slug', requireAuth, resolveEventMiddleware, async (req, re
       fecha: req.body?.fecha,
       event_date: req.body?.event_date,
       ubicacion: req.body?.ubicacion,
+      anti_passback_minutes: req.body?.anti_passback_minutes,
     };
-    if (req.session.role === 'admin' && req.body?.access_password !== undefined) {
+    if (
+      (req.session.role === 'admin' || req.session.role === 'manager') &&
+      req.body?.access_password !== undefined
+    ) {
       payload.access_password = req.body.access_password;
     }
     const updated = await updateEventBySlug(req.event.slug, payload);
@@ -810,7 +1189,7 @@ app.put('/api/events/:slug', requireAuth, resolveEventMiddleware, async (req, re
 app.delete(
   '/api/events/:slug',
   requireAuth,
-  requireAdmin,
+  requireOrganizer,
   resolveEventMiddleware,
   async (req, res) => {
     try {
@@ -924,12 +1303,59 @@ app.patch(
 app.post('/api/events/:slug/scan', requireAuth, resolveEventMiddleware, async (req, res) => {
   try {
     const code = req.body?.code;
-    const result = await validateAndCheckIn(req.event.id, code);
+    const inspectOnly = Boolean(req.body?.inspectOnly);
+    const deviceId = String(req.body?.deviceId ?? '');
+    const clientOpId = req.body?.clientOpId ? String(req.body.clientOpId) : null;
+    const result = await validateAndCheckIn(req.event.id, code, {
+      inspectOnly,
+      deviceId,
+      clientOpId,
+      antiPassbackMinutes: req.event.anti_passback_minutes || 0,
+    });
     res.json(result);
   } catch (err) {
     res.status(500).json({ error: err.message || 'Error al validar el código.' });
   }
 });
+
+app.get('/api/events/:slug/door-search', requireAuth, resolveEventMiddleware, async (req, res) => {
+  try {
+    const q = String(req.query.q || '');
+    const results = await searchAttendeesForDoor(req.event.id, q);
+    res.json({ attendees: results });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Error en la búsqueda de puerta.' });
+  }
+});
+
+app.get(
+  '/api/events/:slug/offline-bundle',
+  requireAuth,
+  resolveEventMiddleware,
+  async (req, res) => {
+    try {
+      const bundle = await getOfflineEventBundle(req.event);
+      res.json(bundle);
+    } catch (err) {
+      res.status(500).json({ error: err.message || 'Error al preparar caché offline.' });
+    }
+  }
+);
+
+app.post(
+  '/api/events/:slug/offline-sync',
+  requireAuth,
+  resolveEventMiddleware,
+  async (req, res) => {
+    try {
+      const operations = Array.isArray(req.body?.operations) ? req.body.operations : [];
+      const result = await syncOfflineOperations(req.event, operations);
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: err.message || 'Error al sincronizar lecturas offline.' });
+    }
+  }
+);
 
 app.post('/api/events/:slug/logo', requireAuth, resolveEventMiddleware, (req, res) => {
   logoUpload.single('logo')(req, res, async (uploadErr) => {

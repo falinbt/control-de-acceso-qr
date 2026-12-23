@@ -114,10 +114,11 @@ export async function renderFullTicketPng(attendee, eventSettings = {}) {
   const fullName = `${attendee.nombre || ''} ${attendee.apellidos || ''}`.trim() || 'Asistente';
   const tipoEntrada = String(attendee.tipo_entrada || '').trim() || 'Familia';
   const codigoUnico = String(attendee.codigo_unico || '').trim();
+  const qrPayload = String(attendee.qr_token || '').trim() || codigoUnico;
   const email = String(attendee.email || '').trim();
 
-  // QR con Nivel H (30% corrección de errores) obligatorio para logo incrustado
-  const qrDataUrl = await QRCode.toDataURL(codigoUnico, {
+  // QR con Nivel H (30% corrección de errores) obligatorio para logo incrustado + firma ES256
+  const qrDataUrl = await QRCode.toDataURL(qrPayload, {
     width: 380,
     margin: 2,
     errorCorrectionLevel: 'H',
