@@ -18,6 +18,7 @@ import type {
   AuthState,
   EventItem,
   EventSettings,
+  LegalPageId,
   Stats,
   StatusFilter,
   TabId,
@@ -39,6 +40,9 @@ import { LoginScreen } from './components/LoginScreen';
 import { EventsMenu } from './components/EventsMenu';
 import { UserPortal } from './components/UserPortal';
 import { ResetPasswordScreen } from './components/ResetPasswordScreen';
+import { VerifyEmailScreen } from './components/VerifyEmailScreen';
+import { LegalPages } from './components/LegalPages';
+import { LegalFooter } from './components/LegalFooter';
 
 function getEventSlugFromPath(pathname: string): string | null {
   const match = pathname.match(/^\/evento\/([^/]+)\/?$/);
@@ -56,6 +60,21 @@ function getResetTokenFromLocation(): string | null {
   return params.get('token') || '';
 }
 
+function getVerifyTokenFromLocation(): string | null {
+  if (!window.location.pathname.startsWith('/verificar-correo')) return null;
+  const params = new URLSearchParams(window.location.search);
+  return params.get('token') || '';
+}
+
+function getLegalPageFromPath(pathname: string): LegalPageId | null {
+  const clean = pathname.replace(/\/+$/, '');
+  if (clean === '/privacidad') return 'privacidad';
+  if (clean === '/terminos') return 'terminos';
+  if (clean === '/cookies') return 'cookies';
+  if (clean === '/aviso-legal') return 'aviso-legal';
+  return null;
+}
+
 export function App() {
   const [authChecked, setAuthChecked] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
@@ -63,9 +82,15 @@ export function App() {
   const [allowedSlug, setAllowedSlug] = useState<string | null>(null);
   const [userEmail, setUserEmail] = useState<string | null>(null);
 
-  // Ruta especial /restablecer?token=...
+  // Rutas públicas: /restablecer, /verificar-correo y páginas legales (/privacidad, /terminos, /cookies, /aviso-legal)
   const [resetToken, setResetToken] = useState<string | null>(() =>
     getResetTokenFromLocation()
+  );
+  const [verifyToken, setVerifyToken] = useState<string | null>(() =>
+    getVerifyTokenFromLocation()
+  );
+  const [legalPage, setLegalPage] = useState<LegalPageId | null>(() =>
+    getLegalPageFromPath(window.location.pathname)
   );
 
   // Navegación por URL: null = Menú de eventos (/), string = Web del evento (/evento/<slug>)
@@ -99,6 +124,8 @@ export function App() {
   useEffect(() => {
     function handlePopState() {
       setResetToken(getResetTokenFromLocation());
+      setVerifyToken(getVerifyTokenFromLocation());
+      setLegalPage(getLegalPageFromPath(window.location.pathname));
       setSelectedSlug(getEventSlugFromPath(window.location.pathname));
       setShowSwitchModal(false);
     }
@@ -111,6 +138,8 @@ export function App() {
       window.history.pushState(null, '', '/');
     }
     setResetToken(null);
+    setVerifyToken(null);
+    setLegalPage(null);
     setSelectedSlug(null);
     setCurrentEvent(null);
     setEventNotFound(false);
@@ -123,12 +152,25 @@ export function App() {
     document.title = 'Control de Acceso QR';
   }, []);
 
+  const navigateToLegal = useCallback((page: LegalPageId) => {
+    const targetPath = `/${page}`;
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState(null, '', targetPath);
+    }
+    setResetToken(null);
+    setVerifyToken(null);
+    setLegalPage(page);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
   const navigateToEvent = useCallback((slug: string) => {
     const targetPath = `/evento/${encodeURIComponent(slug)}`;
     if (window.location.pathname !== targetPath) {
       window.history.pushState(null, '', targetPath);
     }
     setResetToken(null);
+    setVerifyToken(null);
+    setLegalPage(null);
     setSelectedSlug(slug);
     setEventNotFound(false);
     setSearch('');
@@ -377,6 +419,38 @@ export function App() {
     setTimeout(() => setCopiedEventUrl(false), 1800);
   }
 
+  // Rutas legales públicas accesibles sin iniciar sesión (/privacidad, /terminos, /cookies, /aviso-legal)
+  if (legalPage) {
+    return (
+      <LegalPages
+        page={legalPage}
+        onNavigateLegal={navigateToLegal}
+        onBack={() => {
+          if (selectedSlug) {
+            navigateToEvent(selectedSlug);
+          } else {
+            navigateHome();
+          }
+        }}
+      />
+    );
+  }
+
+  // Ruta pública de verificación de correo (/verificar-correo?token=...)
+  if (verifyToken !== null) {
+    return (
+      <VerifyEmailScreen
+        token={verifyToken}
+        onVerifiedAuthenticated={(auth) => {
+          navigateHome();
+          handleAuthenticated(auth);
+        }}
+        onGoHome={navigateHome}
+        onOpenLegal={navigateToLegal}
+      />
+    );
+  }
+
   // Ruta pública de restablecimiento de contraseña (/restablecer?token=...)
   if (resetToken !== null) {
     return (
@@ -387,6 +461,7 @@ export function App() {
           handleAuthenticated(auth);
         }}
         onGoHome={navigateHome}
+        onOpenLegal={navigateToLegal}
       />
     );
   }
@@ -407,6 +482,7 @@ export function App() {
       <LoginScreen
         defaultMode={selectedSlug ? 'organizer' : 'attendee'}
         onAuthenticated={handleAuthenticated}
+        onOpenLegal={navigateToLegal}
       />
     );
   }
@@ -422,6 +498,7 @@ export function App() {
           setAuthRole(null);
           setUserEmail(null);
         }}
+        onOpenLegal={navigateToLegal}
       />
     );
   }
@@ -445,6 +522,7 @@ export function App() {
         onSelectEvent={navigateToEvent}
         onEventsChanged={loadEventsList}
         onLogout={handleLogout}
+        onOpenLegal={navigateToLegal}
       />
     );
   }
@@ -671,6 +749,8 @@ export function App() {
           />
         )}
       </main>
+
+      <LegalFooter onOpenLegal={navigateToLegal} />
 
       {/* Modal de confirmación para "Cambiar de evento" */}
       {showSwitchModal && (

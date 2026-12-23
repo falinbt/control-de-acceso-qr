@@ -5,13 +5,68 @@ const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 días
 
 export function getAppPassword() {
   const envPass = process.env.APP_PASSWORD?.trim();
-  return envPass || 'admin';
+  if (envPass) return envPass;
+  if (process.env.VERCEL || process.env.NODE_ENV === 'production') {
+    throw new Error(
+      'Configuración insegura: debes definir la variable de entorno APP_PASSWORD en producción.'
+    );
+  }
+  return 'admin';
 }
 
 function getSigningSecret() {
+  const dedicated = process.env.SESSION_SECRET?.trim();
+  if (dedicated) {
+    return crypto.createHash('sha256').update(`session-v2::${dedicated}`).digest();
+  }
   const password = getAppPassword();
-  const salt = process.env.TURSO_AUTH_TOKEN?.slice(0, 24) || 'control-acceso-qr-local-salt';
+  const salt = process.env.TURSO_AUTH_TOKEN?.trim() || 'dev-local-only-salt';
   return crypto.createHash('sha256').update(`${password}::${salt}`).digest();
+}
+
+function getEncryptionKey() {
+  return crypto
+    .createHash('sha256')
+    .update(Buffer.concat([Buffer.from('event-pass-enc-v1::'), getSigningSecret()]))
+    .digest();
+}
+
+/** Cifra contraseñas de puerta en reposo con AES-256-GCM */
+export function encryptAtRest(plainText) {
+  const clean = String(plainText ?? '').trim();
+  if (!clean) return '';
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', getEncryptionKey(), iv);
+  const encrypted = Buffer.concat([cipher.update(clean, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `enc:v1:${iv.toString('base64url')}.${tag.toString('base64url')}.${encrypted.toString('base64url')}`;
+}
+
+export function decryptAtRest(storedValue) {
+  const raw = String(storedValue ?? '').trim();
+  if (!raw) return '';
+  if (!raw.startsWith('enc:v1:')) {
+    // Retrocompatibilidad con registros heredados anteriores al cifrado
+    return raw;
+  }
+  try {
+    const body = raw.slice('enc:v1:'.length);
+    const [ivB64, tagB64, dataB64] = body.split('.');
+    if (!ivB64 || !tagB64 || !dataB64) return '';
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm',
+      getEncryptionKey(),
+      Buffer.from(ivB64, 'base64url')
+    );
+    decipher.setAuthTag(Buffer.from(tagB64, 'base64url'));
+    const decrypted = Buffer.concat([
+      decipher.update(Buffer.from(dataB64, 'base64url')),
+      decipher.final(),
+    ]);
+    return decrypted.toString('utf8');
+  } catch {
+    return '';
+  }
 }
 
 export function verifyPassword(candidate) {
@@ -222,6 +277,17 @@ export function requireAdmin(req, res, next) {
   });
 }
 
+export function requireStaff(req, res, next) {
+  if (req.session?.role === 'admin' || req.session?.role === 'event') {
+    next();
+    return;
+  }
+  res.status(403).json({
+    error: 'Solo organizadores o personal de puerta pueden acceder a este recurso.',
+    code: 'FORBIDDEN',
+  });
+}
+
 export function requireUser(req, res, next) {
   if (req.session?.role === 'user' && req.session.userEmail) {
     next();
@@ -231,4 +297,57 @@ export function requireUser(req, res, next) {
     error: 'Inicia sesión con tu correo de asistente para ver tus entradas.',
     code: 'FORBIDDEN',
   });
+}
+
+/** Rate limiter ligero por IP + ruta (ventana deslizante en memoria) */
+const rateBuckets = new Map();
+
+export function createRateLimiter({ windowMs = 15 * 60 * 1000, max = 15, scope = 'auth' } = {}) {
+  return (req, res, next) => {
+    const ip =
+      String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() ||
+      req.ip ||
+      req.socket?.remoteAddress ||
+      'unknown';
+    const key = `${scope}:${ip}`;
+    const now = Date.now();
+    const cutoff = now - windowMs;
+
+    let timestamps = rateBuckets.get(key) || [];
+    timestamps = timestamps.filter((t) => t > cutoff);
+
+    if (timestamps.length >= max) {
+      const retryAfterSec = Math.max(1, Math.ceil((timestamps[0] + windowMs - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.status(429).json({
+        error: `Demasiados intentos seguidos. Espera ${retryAfterSec} segundos antes de intentarlo de nuevo.`,
+        code: 'RATE_LIMITED',
+      });
+      return;
+    }
+
+    timestamps.push(now);
+    rateBuckets.set(key, timestamps);
+
+    // Limpieza ocasional para evitar crecimiento indefinido
+    if (rateBuckets.size > 2000) {
+      for (const [k, list] of rateBuckets.entries()) {
+        if (list.every((t) => t <= cutoff)) {
+          rateBuckets.delete(k);
+        }
+      }
+    }
+
+    next();
+  };
+}
+
+/** Middleware de cabeceras HTTP de seguridad */
+export function securityHeadersMiddleware(_req, res, next) {
+  res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+  next();
 }

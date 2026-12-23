@@ -4,6 +4,8 @@ export interface Stats {
   pending: number;
 }
 
+export type LegalPageId = 'privacidad' | 'terminos' | 'cookies' | 'aviso-legal';
+
 export type AuthRole = 'admin' | 'event' | 'user' | null;
 
 export interface AuthState {
@@ -11,6 +13,7 @@ export interface AuthState {
   role: AuthRole;
   allowedSlug: string | null;
   userEmail: string | null;
+  emailVerified?: boolean;
 }
 
 export interface EventItem {
@@ -92,6 +95,8 @@ export interface UserTicket {
 
 export interface UserTicketsResponse {
   email: string;
+  emailVerified: boolean;
+  smtpConfigured?: boolean;
   today: string;
   upcoming: UserTicket[];
   expired: UserTicket[];

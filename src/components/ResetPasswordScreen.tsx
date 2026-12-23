@@ -10,18 +10,21 @@ import {
   ArrowLeft,
 } from 'lucide-react';
 import { resetUserPassword, verifyResetToken } from '../api';
-import type { AuthState } from '../types';
+import type { AuthState, LegalPageId } from '../types';
+import { LegalFooter } from './LegalFooter';
 
 interface ResetPasswordScreenProps {
   token: string;
   onSuccessAuthenticated: (auth: AuthState) => void;
   onGoHome: () => void;
+  onOpenLegal: (page: LegalPageId) => void;
 }
 
 export const ResetPasswordScreen: React.FC<ResetPasswordScreenProps> = ({
   token,
   onSuccessAuthenticated,
   onGoHome,
+  onOpenLegal,
 }) => {
   const [checking, setChecking] = useState(true);
   const [valid, setValid] = useState(false);
@@ -93,8 +96,9 @@ export const ResetPasswordScreen: React.FC<ResetPasswordScreenProps> = ({
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 p-4">
-      <div className="w-full max-w-md rounded-3xl border border-white/10 bg-white p-7 shadow-2xl sm:p-8">
+    <div className="flex min-h-screen flex-col justify-between bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 p-4">
+      <div className="flex flex-1 items-center justify-center">
+        <div className="w-full max-w-md rounded-3xl border border-white/10 bg-white p-7 shadow-2xl sm:p-8">
         <div className="flex flex-col items-center text-center">
           <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-indigo-600 text-white shadow-lg shadow-indigo-600/30">
             <QrCode className="h-8 w-8" />
@@ -226,6 +230,8 @@ export const ResetPasswordScreen: React.FC<ResetPasswordScreenProps> = ({
           </form>
         )}
       </div>
+      </div>
+      <LegalFooter dark onOpenLegal={onOpenLegal} />
     </div>
   );
 };

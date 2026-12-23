@@ -1,11 +1,19 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
 import { createClient } from '@libsql/client';
-import { getAppPassword, hashUserPassword, verifyUserPassword } from './auth.js';
+import {
+  getAppPassword,
+  hashUserPassword,
+  verifyUserPassword,
+  encryptAtRest,
+  decryptAtRest,
+} from './auth.js';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const APP_TIMEZONE = process.env.APP_TIMEZONE || 'Europe/Madrid';
 const RESET_TOKEN_TTL_MS = 60 * 60 * 1000; // 1 hora
+const VERIFY_EMAIL_TTL_MS = 24 * 60 * 60 * 1000; // 24 horas
+export const CURRENT_CONSENT_VERSION = '2026-12-23';
 
 const SPANISH_MONTHS = {
   enero: '01',
@@ -311,13 +319,17 @@ export async function ensureSchema() {
         }
       }
 
-      // 3. Tablas de usuarios asistentes y tokens de restablecimiento de contraseña
+      // 3. Tablas de usuarios asistentes, consentimiento y tokens de verificación/restablecimiento
       await db.batch(
         [
           `CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             email TEXT NOT NULL UNIQUE,
             password_hash TEXT NOT NULL,
+            email_verified INTEGER NOT NULL DEFAULT 0,
+            privacy_accepted_at TEXT NOT NULL DEFAULT '',
+            consent_version TEXT NOT NULL DEFAULT '',
+            age_confirmed INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
           )`,
           `CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users (LOWER(email))`,
@@ -330,9 +342,33 @@ export async function ensureSchema() {
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
           )`,
           `CREATE INDEX IF NOT EXISTS idx_reset_tokens_hash ON password_reset_tokens (token_hash)`,
+          `CREATE TABLE IF NOT EXISTS email_verification_tokens (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            token_hash TEXT NOT NULL UNIQUE,
+            expires_at INTEGER NOT NULL,
+            used INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+          )`,
+          `CREATE INDEX IF NOT EXISTS idx_verify_tokens_hash ON email_verification_tokens (token_hash)`,
         ],
         'write'
       );
+
+      const userColsRes = await db.execute(`PRAGMA table_info(users)`);
+      const userColNames = new Set(userColsRes.rows.map((r) => String(r.name)));
+      if (!userColNames.has('email_verified')) {
+        await db.execute(`ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1`);
+      }
+      if (!userColNames.has('privacy_accepted_at')) {
+        await db.execute(`ALTER TABLE users ADD COLUMN privacy_accepted_at TEXT NOT NULL DEFAULT ''`);
+      }
+      if (!userColNames.has('consent_version')) {
+        await db.execute(`ALTER TABLE users ADD COLUMN consent_version TEXT NOT NULL DEFAULT ''`);
+      }
+      if (!userColNames.has('age_confirmed')) {
+        await db.execute(`ALTER TABLE users ADD COLUMN age_confirmed INTEGER NOT NULL DEFAULT 0`);
+      }
     })().catch((err) => {
       schemaInitPromise = null;
       throw err;
@@ -343,7 +379,7 @@ export async function ensureSchema() {
 
 function mapEventRow(row, includePassword = false) {
   if (!row) return null;
-  const accessPassword = String(row.access_password ?? '');
+  const plainPassword = decryptAtRest(String(row.access_password ?? ''));
   const fecha = String(row.fecha ?? '');
   const eventDate = String(row.event_date ?? '');
   const resolvedDate = resolveEventIsoDate(eventDate, fecha);
@@ -357,7 +393,7 @@ function mapEventRow(row, includePassword = false) {
     resolved_date: resolvedDate,
     ubicacion: String(row.ubicacion ?? ''),
     created_at: String(row.created_at ?? ''),
-    has_password: Boolean(accessPassword),
+    has_password: Boolean(plainPassword),
     stats: {
       total: Number(row.total ?? 0),
       entered: Number(row.entered ?? 0),
@@ -365,7 +401,7 @@ function mapEventRow(row, includePassword = false) {
     },
   };
   if (includePassword) {
-    base.access_password = accessPassword;
+    base.access_password = plainPassword;
   }
   return base;
 }
@@ -492,15 +528,26 @@ export async function findEventByAccessPassword(rawPassword) {
   const candidate = String(rawPassword ?? '').trim();
   if (!candidate) return null;
 
-  const res = await db.execute({
-    sql: `SELECT id, slug, titulo, fecha, event_date, ubicacion, access_password, created_at
-          FROM events
-          WHERE access_password != '' AND access_password = ?
-          LIMIT 1`,
-    args: [candidate],
-  });
+  const res = await db.execute(
+    `SELECT id, slug, titulo, fecha, event_date, ubicacion, access_password, created_at
+     FROM events
+     WHERE access_password != ''`
+  );
 
-  return mapEventRow(res.rows[0], false);
+  for (const row of res.rows) {
+    const plain = decryptAtRest(String(row.access_password ?? ''));
+    if (!plain) continue;
+    const expectedBuf = Buffer.from(plain, 'utf8');
+    const candidateBuf = Buffer.from(candidate, 'utf8');
+    if (
+      expectedBuf.length === candidateBuf.length &&
+      crypto.timingSafeEqual(expectedBuf, candidateBuf)
+    ) {
+      return mapEventRow(row, false);
+    }
+  }
+
+  return null;
 }
 
 export async function createEvent({
@@ -528,21 +575,20 @@ export async function createEvent({
     throw new Error('El nombre del evento es obligatorio.');
   }
 
+  let storedPassword = '';
   if (cleanPassword) {
     if (cleanPassword === getAppPassword()) {
       throw new Error(
         'La contraseña del evento no puede ser igual a la contraseña general de administrador.'
       );
     }
-    const existingWithPass = await db.execute({
-      sql: `SELECT titulo FROM events WHERE access_password = ? LIMIT 1`,
-      args: [cleanPassword],
-    });
-    if (existingWithPass.rows.length > 0) {
+    const duplicate = await findEventByAccessPassword(cleanPassword);
+    if (duplicate) {
       throw new Error(
-        `Ya existe otro evento ("${existingWithPass.rows[0].titulo}") con esa misma contraseña. Usa una clave única para cada evento.`
+        `Ya existe otro evento ("${duplicate.titulo}") con esa misma contraseña. Usa una clave única para cada evento.`
       );
     }
+    storedPassword = encryptAtRest(cleanPassword);
   }
 
   const baseSlug = slugifyEventName(cleanTitulo);
@@ -565,7 +611,7 @@ export async function createEvent({
       cleanFecha,
       cleanEventDate,
       cleanUbicacion,
-      cleanPassword,
+      storedPassword,
     ],
   });
 
@@ -592,25 +638,27 @@ export async function updateEventBySlug(
     nextFecha = formatIsoDateSpanish(nextEventDate);
   }
   const nextUbicacion = String(ubicacion).trim();
-  let nextPassword = existing.access_password || '';
+  let nextStoredPassword = existing.access_password
+    ? encryptAtRest(existing.access_password)
+    : '';
 
   if (access_password !== undefined) {
-    nextPassword = String(access_password).trim();
-    if (nextPassword) {
-      if (nextPassword === getAppPassword()) {
+    const cleanNext = String(access_password).trim();
+    if (cleanNext) {
+      if (cleanNext === getAppPassword()) {
         throw new Error(
           'La contraseña del evento no puede ser igual a la contraseña general de administrador.'
         );
       }
-      const dup = await db.execute({
-        sql: `SELECT titulo FROM events WHERE access_password = ? AND id != ? LIMIT 1`,
-        args: [nextPassword, existing.id],
-      });
-      if (dup.rows.length > 0) {
+      const dup = await findEventByAccessPassword(cleanNext);
+      if (dup && dup.id !== existing.id) {
         throw new Error(
-          `Ya existe otro evento ("${dup.rows[0].titulo}") con esa contraseña.`
+          `Ya existe otro evento ("${dup.titulo}") con esa contraseña.`
         );
       }
+      nextStoredPassword = encryptAtRest(cleanNext);
+    } else {
+      nextStoredPassword = '';
     }
   }
 
@@ -621,7 +669,7 @@ export async function updateEventBySlug(
       nextFecha,
       nextEventDate,
       nextUbicacion,
-      nextPassword,
+      nextStoredPassword,
       existing.id,
     ],
   });
@@ -1010,7 +1058,7 @@ export async function clearAllAttendees(eventId) {
   return { stats: await getStats(eid) };
 }
 
-// --- USUARIOS ASISTENTES, PORTAL DE ENTRADAS Y RESTABLECIMIENTO DE CONTRASEÑA ---
+// --- USUARIOS ASISTENTES, PORTAL DE ENTRADAS, RGPD Y RESTABLECIMIENTO DE CONTRASEÑA ---
 
 export async function findUserByEmail(rawEmail) {
   await ensureSchema();
@@ -1019,7 +1067,8 @@ export async function findUserByEmail(rawEmail) {
   if (!email) return null;
 
   const res = await db.execute({
-    sql: `SELECT id, email, password_hash, created_at FROM users WHERE LOWER(email) = ? LIMIT 1`,
+    sql: `SELECT id, email, password_hash, email_verified, privacy_accepted_at, consent_version, age_confirmed, created_at
+          FROM users WHERE LOWER(email) = ? LIMIT 1`,
     args: [email],
   });
   const row = res.rows[0];
@@ -1028,6 +1077,10 @@ export async function findUserByEmail(rawEmail) {
     id: Number(row.id),
     email: String(row.email),
     password_hash: String(row.password_hash),
+    email_verified: Number(row.email_verified) === 1,
+    privacy_accepted_at: String(row.privacy_accepted_at ?? ''),
+    consent_version: String(row.consent_version ?? ''),
+    age_confirmed: Number(row.age_confirmed) === 1,
     created_at: String(row.created_at ?? ''),
   };
 }
@@ -1039,7 +1092,8 @@ export async function findUserById(id) {
   if (!Number.isInteger(uid)) return null;
 
   const res = await db.execute({
-    sql: `SELECT id, email, created_at FROM users WHERE id = ? LIMIT 1`,
+    sql: `SELECT id, email, email_verified, privacy_accepted_at, consent_version, age_confirmed, created_at
+          FROM users WHERE id = ? LIMIT 1`,
     args: [uid],
   });
   const row = res.rows[0];
@@ -1047,11 +1101,37 @@ export async function findUserById(id) {
   return {
     id: Number(row.id),
     email: String(row.email),
+    email_verified: Number(row.email_verified) === 1,
+    privacy_accepted_at: String(row.privacy_accepted_at ?? ''),
+    consent_version: String(row.consent_version ?? ''),
+    age_confirmed: Number(row.age_confirmed) === 1,
     created_at: String(row.created_at ?? ''),
   };
 }
 
-export async function registerUser(rawEmail, rawPassword) {
+export async function createEmailVerificationToken(userId) {
+  await ensureSchema();
+  const db = getDb();
+  const rawToken = crypto.randomBytes(32).toString('hex');
+  const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+  const expiresAt = Date.now() + VERIFY_EMAIL_TTL_MS;
+
+  await db.execute({
+    sql: `INSERT INTO email_verification_tokens (user_id, token_hash, expires_at, used)
+          VALUES (?, ?, ?, 0)`,
+    args: [Number(userId), tokenHash, expiresAt],
+  });
+
+  return { rawToken, expiresAt };
+}
+
+export async function registerUser({
+  email: rawEmail,
+  password: rawPassword,
+  acceptPrivacy,
+  acceptTerms,
+  confirmAge,
+}) {
   await ensureSchema();
   const db = getDb();
 
@@ -1064,24 +1144,119 @@ export async function registerUser(rawEmail, rawPassword) {
   if (password.length < 6) {
     throw new Error('La contraseña debe tener al menos 6 caracteres.');
   }
+  if (acceptPrivacy !== true || acceptTerms !== true) {
+    throw new Error(
+      'Debes aceptar expresamente la Política de Privacidad y los Términos de Uso para crear una cuenta.'
+    );
+  }
+  if (confirmAge !== true) {
+    throw new Error(
+      'Debes confirmar que tienes 14 años o más (o autorización de tu madre, padre o tutor legal).'
+    );
+  }
 
   const existing = await findUserByEmail(email);
   if (existing) {
     throw new Error(
-      'Este correo electrónico ya tiene una cuenta creada. Inicia sesión con tu contraseña.'
+      'No se pudo completar el registro con este correo. Si ya tienes cuenta, utiliza "Iniciar sesión".'
     );
   }
 
   const passwordHash = hashUserPassword(password);
+  const acceptedAt = new Date().toISOString();
+
   const res = await db.execute({
-    sql: `INSERT INTO users (email, password_hash) VALUES (?, ?)`,
-    args: [email, passwordHash],
+    sql: `INSERT INTO users (email, password_hash, email_verified, privacy_accepted_at, consent_version, age_confirmed)
+          VALUES (?, ?, 0, ?, ?, 1)`,
+    args: [email, passwordHash, acceptedAt, CURRENT_CONSENT_VERSION],
   });
 
+  const userId = Number(res.lastInsertRowid);
+  const { rawToken } = await createEmailVerificationToken(userId);
+
   return {
-    id: Number(res.lastInsertRowid),
+    id: userId,
     email,
+    email_verified: false,
+    verificationToken: rawToken,
   };
+}
+
+export async function verifyEmailWithToken(rawToken) {
+  await ensureSchema();
+  const db = getDb();
+  const cleanToken = String(rawToken ?? '').trim();
+  if (!cleanToken) return null;
+
+  const tokenHash = crypto.createHash('sha256').update(cleanToken).digest('hex');
+  const res = await db.execute({
+    sql: `
+      SELECT t.id AS token_id, t.user_id, t.expires_at, t.used, u.email
+      FROM email_verification_tokens t
+      INNER JOIN users u ON u.id = t.user_id
+      WHERE t.token_hash = ?
+      LIMIT 1
+    `,
+    args: [tokenHash],
+  });
+
+  const row = res.rows[0];
+  if (!row) return null;
+  if (Number(row.used) !== 0) return null;
+  if (Date.now() > Number(row.expires_at)) return null;
+
+  const userId = Number(row.user_id);
+  await db.batch(
+    [
+      { sql: `UPDATE users SET email_verified = 1 WHERE id = ?`, args: [userId] },
+      {
+        sql: `UPDATE email_verification_tokens SET used = 1 WHERE user_id = ? AND used = 0`,
+        args: [userId],
+      },
+    ],
+    'write'
+  );
+
+  return {
+    id: userId,
+    email: String(row.email),
+    email_verified: true,
+  };
+}
+
+/** Alternativa segura de verificación: demostrar posesión de un Código Único asignado a ese correo */
+export async function verifyEmailWithTicketCode(userId, rawEmail, rawCode) {
+  await ensureSchema();
+  const db = getDb();
+  const email = normalizeEmail(rawEmail);
+  const code = String(rawCode ?? '').trim();
+  if (!code) {
+    throw new Error('Introduce uno de tus códigos de entrada (ej. EVT-8F3K9A).');
+  }
+
+  const match = await db.execute({
+    sql: `SELECT id FROM attendees WHERE LOWER(TRIM(email)) = ? AND UPPER(TRIM(codigo_unico)) = UPPER(TRIM(?)) LIMIT 1`,
+    args: [email, code],
+  });
+
+  if (match.rows.length === 0) {
+    throw new Error(
+      'Ese código no coincide con ninguna entrada asignada a tu correo electrónico.'
+    );
+  }
+
+  await db.batch(
+    [
+      { sql: `UPDATE users SET email_verified = 1 WHERE id = ?`, args: [Number(userId)] },
+      {
+        sql: `UPDATE email_verification_tokens SET used = 1 WHERE user_id = ? AND used = 0`,
+        args: [Number(userId)],
+      },
+    ],
+    'write'
+  );
+
+  return { id: Number(userId), email, email_verified: true };
 }
 
 export async function authenticateUser(rawEmail, rawPassword) {
@@ -1098,6 +1273,7 @@ export async function authenticateUser(rawEmail, rawPassword) {
   return {
     id: user.id,
     email: user.email,
+    email_verified: user.email_verified,
   };
 }
 
@@ -1109,11 +1285,84 @@ export async function deleteUserByEmail(rawEmail) {
   await db.batch(
     [
       { sql: `DELETE FROM password_reset_tokens WHERE user_id = ?`, args: [user.id] },
+      { sql: `DELETE FROM email_verification_tokens WHERE user_id = ?`, args: [user.id] },
       { sql: `DELETE FROM users WHERE id = ?`, args: [user.id] },
     ],
     'write'
   );
   return true;
+}
+
+/** Derecho de supresión (Art. 17 RGPD): borra cuenta, tokens y entradas asociadas al usuario */
+export async function deleteUserAccountAndData(userId, rawEmail, currentPassword) {
+  await ensureSchema();
+  const db = getDb();
+  const email = normalizeEmail(rawEmail);
+
+  const user = await findUserByEmail(email);
+  if (!user || user.id !== Number(userId)) {
+    throw new Error('Cuenta de usuario no encontrada.');
+  }
+
+  if (!verifyUserPassword(String(currentPassword ?? ''), user.password_hash)) {
+    throw new Error('La contraseña actual es incorrecta. No se ha eliminado la cuenta.');
+  }
+
+  let deletedTickets = 0;
+  // Solo borrar filas de attendees si el usuario verificó la propiedad del correo
+  // (evita que un atacante sin verificar correo borre entradas ajenas)
+  const statements = [
+    { sql: `DELETE FROM password_reset_tokens WHERE user_id = ?`, args: [user.id] },
+    { sql: `DELETE FROM email_verification_tokens WHERE user_id = ?`, args: [user.id] },
+    { sql: `DELETE FROM users WHERE id = ?`, args: [user.id] },
+  ];
+
+  if (user.email_verified) {
+    const countRes = await db.execute({
+      sql: `SELECT COUNT(*) AS cnt FROM attendees WHERE LOWER(TRIM(email)) = ?`,
+      args: [email],
+    });
+    deletedTickets = Number(countRes.rows[0]?.cnt || 0);
+    statements.push({
+      sql: `DELETE FROM attendees WHERE LOWER(TRIM(email)) = ?`,
+      args: [email],
+    });
+  }
+
+  await db.batch(statements, 'write');
+
+  return {
+    ok: true,
+    email,
+    deletedTickets,
+  };
+}
+
+/** Derecho de acceso y portabilidad (Arts. 15 y 20 RGPD): exporta copia JSON de datos del usuario */
+export async function exportUserPersonalData(userId, rawEmail) {
+  await ensureSchema();
+  const user = await findUserById(userId);
+  if (!user || normalizeEmail(user.email) !== normalizeEmail(rawEmail)) {
+    throw new Error('Usuario no encontrado.');
+  }
+
+  const ticketsData = user.email_verified
+    ? await getUserTicketsByEmail(user.email, true)
+    : { upcoming: [], expired: [], counts: { total: 0, upcoming: 0, expired: 0, entered: 0 } };
+
+  return {
+    exportado_en: new Date().toISOString(),
+    cuenta: {
+      email: user.email,
+      correo_verificado: user.email_verified,
+      fecha_registro: user.created_at,
+      consentimiento_privacidad_aceptado_en: user.privacy_accepted_at || null,
+      version_textos_legales: user.consent_version || null,
+      mayor_de_14_o_autorizado: user.age_confirmed,
+    },
+    entradas_proximas: ticketsData.upcoming,
+    entradas_caducadas: ticketsData.expired,
+  };
 }
 
 export async function createPasswordResetToken(rawEmail) {
@@ -1197,7 +1446,7 @@ export async function consumeResetTokenAndUpdatePassword(rawToken, newPassword) 
   await db.batch(
     [
       {
-        sql: `UPDATE users SET password_hash = ? WHERE id = ?`,
+        sql: `UPDATE users SET password_hash = ?, email_verified = 1 WHERE id = ?`,
         args: [newHash, verified.userId],
       },
       {
@@ -1214,11 +1463,28 @@ export async function consumeResetTokenAndUpdatePassword(rawToken, newPassword) 
   };
 }
 
-export async function getUserTicketsByEmail(rawEmail) {
+export async function getUserTicketsByEmail(rawEmail, isVerified = true) {
   await ensureSchema();
   const db = getDb();
   const email = normalizeEmail(rawEmail);
   const today = getTodayIsoDate();
+
+  // Seguridad anti-suplantación: nunca devolver datos personales ni QR si el correo no está verificado
+  if (!isVerified) {
+    return {
+      email,
+      emailVerified: false,
+      today,
+      upcoming: [],
+      expired: [],
+      counts: {
+        total: 0,
+        upcoming: 0,
+        expired: 0,
+        entered: 0,
+      },
+    };
+  }
 
   const res = await db.execute({
     sql: `
@@ -1305,6 +1571,7 @@ export async function getUserTicketsByEmail(rawEmail) {
 
   return {
     email,
+    emailVerified: true,
     today,
     upcoming,
     expired,

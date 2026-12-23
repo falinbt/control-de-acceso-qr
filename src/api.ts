@@ -79,35 +79,75 @@ export async function logoutSession(): Promise<void> {
   });
 }
 
-// --- AUTH ASISTENTES (CORREO + CONTRASEÑA + RESTABLECER) ---
+// --- AUTH ASISTENTES (REGISTRO RGPD + VERIFICACIÓN + LOGIN + RESTABLECER) ---
 
-export async function checkUserEmail(
-  email: string
-): Promise<{ ok: boolean; email: string; exists: boolean }> {
-  const res = await fetch('/api/user-auth/check-email', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email }),
-  });
-  return handleJson(res);
-}
-
-export async function registerUserAccount(
-  email: string,
-  password: string
-): Promise<AuthState & { ok: boolean }> {
+export async function registerUserAccount(payload: {
+  email: string;
+  password: string;
+  acceptPrivacy: boolean;
+  acceptTerms: boolean;
+  confirmAge: boolean;
+}): Promise<AuthState & { ok: boolean; verificationEmailSent?: boolean }> {
   const res = await fetch('/api/user-auth/register', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify(payload),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(data.error || 'No se pudo crear la cuenta.');
   }
   return data;
+}
+
+export async function verifyUserEmailToken(
+  token: string
+): Promise<AuthState & { ok: boolean }> {
+  const res = await fetch('/api/user-auth/verify-email', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token }),
+  });
+  return handleJson(res);
+}
+
+export async function resendUserVerification(): Promise<{
+  ok: boolean;
+  sent?: boolean;
+  alreadyVerified?: boolean;
+  message: string;
+}> {
+  const res = await fetch('/api/user-auth/resend-verification', {
+    method: 'POST',
+    credentials: 'same-origin',
+  });
+  return handleJson(res);
+}
+
+export async function verifyUserWithTicketCode(
+  code: string
+): Promise<{ ok: boolean; emailVerified: boolean; userEmail: string }> {
+  const res = await fetch('/api/user-auth/verify-with-code', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code }),
+  });
+  return handleJson(res);
+}
+
+export async function deleteUserAccount(
+  password: string
+): Promise<{ ok: boolean; email: string; deletedTickets: number }> {
+  const res = await fetch('/api/user/account', {
+    method: 'DELETE',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password }),
+  });
+  return handleJson(res);
 }
 
 export async function loginUserAccount(

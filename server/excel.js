@@ -129,6 +129,15 @@ export async function parseExcelBuffer(buffer) {
   return rows;
 }
 
+/** Neutraliza inyección de fórmulas en Excel (OWASP CSV/Excel Injection) */
+export function sanitizeExcelCellValue(value) {
+  const str = String(value ?? '');
+  if (/^[=+\-@\t\r]/.test(str)) {
+    return `'${str}`;
+  }
+  return str;
+}
+
 export async function buildExcelBuffer(attendees) {
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'Control de Acceso QR';
@@ -159,13 +168,13 @@ export async function buildExcelBuffer(attendees) {
 
   for (const a of attendees) {
     const addedRow = sheet.addRow({
-      nombre: a.nombre,
-      apellidos: a.apellidos,
-      email: a.email,
-      tipo_entrada: a.tipo_entrada,
-      codigo_unico: a.codigo_unico,
+      nombre: sanitizeExcelCellValue(a.nombre),
+      apellidos: sanitizeExcelCellValue(a.apellidos),
+      email: sanitizeExcelCellValue(a.email),
+      tipo_entrada: sanitizeExcelCellValue(a.tipo_entrada),
+      codigo_unico: sanitizeExcelCellValue(a.codigo_unico),
       ha_entrado: a.ha_entrado,
-      hora_entrada: a.hora_entrada,
+      hora_entrada: sanitizeExcelCellValue(a.hora_entrada),
     });
 
     const statusCell = addedRow.getCell('ha_entrado');

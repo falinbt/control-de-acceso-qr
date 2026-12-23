@@ -9,5 +9,3 @@ certs/
 README_Control_de_Acceso_QR.docx
 .DS_Store
 *.log
-.vercel
-.env*

@@ -23,13 +23,14 @@ import {
   Send,
   CheckCircle2,
 } from 'lucide-react';
-import type { EventItem } from '../types';
+import type { EventItem, LegalPageId } from '../types';
 import {
   adminSendPasswordReset,
   createEvent,
   deleteEvent,
   fetchSmtpStatus,
 } from '../api';
+import { LegalFooter } from './LegalFooter';
 
 interface EventsMenuProps {
   events: EventItem[];
@@ -37,6 +38,7 @@ interface EventsMenuProps {
   onSelectEvent: (slug: string) => void;
   onEventsChanged: () => Promise<void>;
   onLogout: () => void;
+  onOpenLegal: (page: LegalPageId) => void;
 }
 
 export const EventsMenu: React.FC<EventsMenuProps> = ({
@@ -45,6 +47,7 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
   onSelectEvent,
   onEventsChanged,
   onLogout,
+  onOpenLegal,
 }) => {
   const [showCreateForm, setShowCreateForm] = useState(events.length === 0);
   const [titulo, setTitulo] = useState('');
@@ -678,6 +681,8 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
           )}
         </section>
       </main>
+
+      <LegalFooter onOpenLegal={onOpenLegal} />
 
       {/* Modal de confirmación para eliminar un evento */}
       {deleteTarget && (

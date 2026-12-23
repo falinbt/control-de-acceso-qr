@@ -18,12 +18,14 @@ import {
   validateAndCheckIn,
   toggleAttendeeStatus,
   clearAllAttendees,
-  normalizeEmail,
-  isValidEmail,
-  findUserByEmail,
   findUserById,
   registerUser,
+  createEmailVerificationToken,
+  verifyEmailWithToken,
+  verifyEmailWithTicketCode,
   authenticateUser,
+  deleteUserAccountAndData,
+  exportUserPersonalData,
   createPasswordResetToken,
   verifyPasswordResetToken,
   consumeResetTokenAndUpdatePassword,
@@ -44,17 +46,40 @@ import {
   buildSessionCookieHeader,
   requireAuth,
   requireAdmin,
+  requireStaff,
   requireUser,
+  createRateLimiter,
+  securityHeadersMiddleware,
 } from './auth.js';
 import {
   isMailerConfigured,
   getMailerSender,
   sendPasswordResetEmail,
+  sendEmailVerificationEmail,
 } from './mailer.js';
 
 export const app = express();
 app.set('trust proxy', 1);
-app.use(express.json());
+app.disable('x-powered-by');
+app.use(securityHeadersMiddleware);
+app.use(express.json({ limit: '1mb' }));
+
+// Limitadores contra fuerza bruta en rutas sensibles
+const authLoginLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  scope: 'login',
+});
+const authRegisterLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  scope: 'register',
+});
+const authTokenLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  scope: 'token',
+});
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -158,8 +183,6 @@ async function resolveEventMiddleware(req, res, next) {
 app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
-    database: 'turso',
-    smtpConfigured: isMailerConfigured(),
     timestamp: new Date().toISOString(),
   });
 });
@@ -173,6 +196,7 @@ app.get('/api/auth/status', async (req, res) => {
         role: null,
         allowedSlug: null,
         userEmail: null,
+        emailVerified: false,
       });
       return;
     }
@@ -186,6 +210,7 @@ app.get('/api/auth/status', async (req, res) => {
           role: null,
           allowedSlug: null,
           userEmail: null,
+          emailVerified: false,
         });
         return;
       }
@@ -194,6 +219,7 @@ app.get('/api/auth/status', async (req, res) => {
         role: 'event',
         allowedSlug: ev.slug,
         userEmail: null,
+        emailVerified: true,
       });
       return;
     }
@@ -207,6 +233,7 @@ app.get('/api/auth/status', async (req, res) => {
           role: null,
           allowedSlug: null,
           userEmail: null,
+          emailVerified: false,
         });
         return;
       }
@@ -215,6 +242,7 @@ app.get('/api/auth/status', async (req, res) => {
         role: 'user',
         allowedSlug: null,
         userEmail: user.email,
+        emailVerified: user.email_verified,
       });
       return;
     }
@@ -224,6 +252,7 @@ app.get('/api/auth/status', async (req, res) => {
       role: 'admin',
       allowedSlug: null,
       userEmail: null,
+      emailVerified: true,
     });
   } catch (err) {
     res.status(500).json({ error: err.message || 'Error al verificar la sesión.' });
@@ -231,7 +260,7 @@ app.get('/api/auth/status', async (req, res) => {
 });
 
 // Login de Organizador (Admin) o Contraseña Exclusiva de Evento
-app.post('/api/auth/login', async (req, res) => {
+app.post('/api/auth/login', authLoginLimiter, async (req, res) => {
   try {
     const password = String(req.body?.password ?? '');
     if (!password.trim()) {
@@ -248,6 +277,7 @@ app.post('/api/auth/login', async (req, res) => {
         role: 'admin',
         allowedSlug: null,
         userEmail: null,
+        emailVerified: true,
       });
       return;
     }
@@ -266,6 +296,7 @@ app.post('/api/auth/login', async (req, res) => {
         role: 'event',
         allowedSlug: matchedEvent.slug,
         userEmail: null,
+        emailVerified: true,
       });
       return;
     }
@@ -284,33 +315,35 @@ app.post('/api/auth/logout', (req, res) => {
     role: null,
     allowedSlug: null,
     userEmail: null,
+    emailVerified: false,
   });
 });
 
-// --- AUTENTICACIÓN DE USUARIOS ASISTENTES (CORREO + CONTRASEÑA + RESTABLECER) ---
+// --- AUTENTICACIÓN DE USUARIOS ASISTENTES (REGISTRO CON RGPD + VERIFICACIÓN + LOGIN + RESTABLECER) ---
 
-app.post('/api/user-auth/check-email', async (req, res) => {
+app.post('/api/user-auth/register', authRegisterLimiter, async (req, res) => {
   try {
-    const email = normalizeEmail(req.body?.email);
-    if (!isValidEmail(email)) {
-      res.status(400).json({ error: 'Introduce un correo electrónico válido.' });
-      return;
-    }
-    const existing = await findUserByEmail(email);
-    res.json({
-      ok: true,
+    const { email, password, acceptPrivacy, acceptTerms, confirmAge } = req.body || {};
+    const user = await registerUser({
       email,
-      exists: Boolean(existing),
+      password,
+      acceptPrivacy,
+      acceptTerms,
+      confirmAge,
     });
-  } catch (err) {
-    res.status(500).json({ error: err.message || 'Error al comprobar el correo.' });
-  }
-});
 
-app.post('/api/user-auth/register', async (req, res) => {
-  try {
-    const { email, password } = req.body || {};
-    const user = await registerUser(email, password);
+    let verificationEmailSent = false;
+    if (isMailerConfigured()) {
+      try {
+        const origin = getAppOrigin(req);
+        const verifyUrl = `${origin}/verificar-correo?token=${encodeURIComponent(user.verificationToken)}`;
+        await sendEmailVerificationEmail({ to: user.email, verifyUrl });
+        verificationEmailSent = true;
+      } catch {
+        verificationEmailSent = false;
+      }
+    }
+
     const token = createSessionToken({
       role: 'user',
       userId: user.id,
@@ -323,19 +356,22 @@ app.post('/api/user-auth/register', async (req, res) => {
       role: 'user',
       allowedSlug: null,
       userEmail: user.email,
+      emailVerified: false,
+      verificationEmailSent,
     });
   } catch (err) {
     res.status(400).json({ error: err.message || 'No se pudo crear la cuenta.' });
   }
 });
 
-app.post('/api/user-auth/login', async (req, res) => {
+app.post('/api/user-auth/login', authLoginLimiter, async (req, res) => {
   try {
     const { email, password } = req.body || {};
     const user = await authenticateUser(email, password);
     if (!user) {
       res.status(401).json({
-        error: 'Correo o contraseña incorrectos. Si olvidaste tu clave, pídele al organizador que te envíe un correo de restablecimiento.',
+        error:
+          'Correo o contraseña incorrectos. Si olvidaste tu clave, pídele al organizador que te envíe un correo de restablecimiento.',
       });
       return;
     }
@@ -352,13 +388,106 @@ app.post('/api/user-auth/login', async (req, res) => {
       role: 'user',
       allowedSlug: null,
       userEmail: user.email,
+      emailVerified: user.email_verified,
     });
   } catch (err) {
     res.status(500).json({ error: err.message || 'Error al iniciar sesión.' });
   }
 });
 
-app.get('/api/user-auth/reset-token', async (req, res) => {
+app.post('/api/user-auth/verify-email', authTokenLimiter, async (req, res) => {
+  try {
+    const rawToken = String(req.body?.token ?? '');
+    const verified = await verifyEmailWithToken(rawToken);
+    if (!verified) {
+      res.status(400).json({
+        error: 'El enlace de verificación no es válido o ha caducado.',
+      });
+      return;
+    }
+
+    const sessionToken = createSessionToken({
+      role: 'user',
+      userId: verified.id,
+      userEmail: verified.email,
+    });
+    res.setHeader('Set-Cookie', buildSessionCookieHeader(req, sessionToken, false));
+    res.json({
+      ok: true,
+      authenticated: true,
+      role: 'user',
+      allowedSlug: null,
+      userEmail: verified.email,
+      emailVerified: true,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'Error al verificar el correo.' });
+  }
+});
+
+app.post(
+  '/api/user-auth/resend-verification',
+  requireAuth,
+  requireUser,
+  authTokenLimiter,
+  async (req, res) => {
+    try {
+      const user = await findUserById(req.session.userId);
+      if (!user) {
+        res.status(404).json({ error: 'Usuario no encontrado.' });
+        return;
+      }
+      if (user.email_verified) {
+        res.json({ ok: true, alreadyVerified: true, message: 'Tu correo ya está verificado.' });
+        return;
+      }
+      if (!isMailerConfigured()) {
+        res.status(400).json({
+          error:
+            'El envío automático de correos aún no está activado en el servidor. Puedes verificar tu cuenta introduciendo uno de tus códigos de entrada (ej. EVT-XXXXXX).',
+        });
+        return;
+      }
+      const { rawToken } = await createEmailVerificationToken(user.id);
+      const origin = getAppOrigin(req);
+      const verifyUrl = `${origin}/verificar-correo?token=${encodeURIComponent(rawToken)}`;
+      await sendEmailVerificationEmail({ to: user.email, verifyUrl });
+      res.json({
+        ok: true,
+        sent: true,
+        message: `Hemos reenviado el enlace de verificación a ${user.email}.`,
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message || 'No se pudo reenviar el correo.' });
+    }
+  }
+);
+
+app.post(
+  '/api/user-auth/verify-with-code',
+  requireAuth,
+  requireUser,
+  authTokenLimiter,
+  async (req, res) => {
+    try {
+      const code = req.body?.code;
+      const verified = await verifyEmailWithTicketCode(
+        req.session.userId,
+        req.session.userEmail,
+        code
+      );
+      res.json({
+        ok: true,
+        emailVerified: true,
+        userEmail: verified.email,
+      });
+    } catch (err) {
+      res.status(400).json({ error: err.message || 'No se pudo verificar con ese código.' });
+    }
+  }
+);
+
+app.get('/api/user-auth/reset-token', authTokenLimiter, async (req, res) => {
   try {
     const token = String(req.query.token || '');
     const verified = await verifyPasswordResetToken(token);
@@ -372,7 +501,7 @@ app.get('/api/user-auth/reset-token', async (req, res) => {
   }
 });
 
-app.post('/api/user-auth/reset-password', async (req, res) => {
+app.post('/api/user-auth/reset-password', authTokenLimiter, async (req, res) => {
   try {
     const { token, password } = req.body || {};
     const user = await consumeResetTokenAndUpdatePassword(token, password);
@@ -389,18 +518,27 @@ app.post('/api/user-auth/reset-password', async (req, res) => {
       role: 'user',
       allowedSlug: null,
       userEmail: user.email,
+      emailVerified: true,
     });
   } catch (err) {
     res.status(400).json({ error: err.message || 'No se pudo restablecer la contraseña.' });
   }
 });
 
-// --- PORTAL DE ENTRADAS DEL USUARIO ---
+// --- PORTAL DE ENTRADAS Y DERECHOS RGPD DEL USUARIO ---
 
 app.get('/api/user/tickets', requireAuth, requireUser, async (req, res) => {
   try {
-    const data = await getUserTicketsByEmail(req.session.userEmail);
-    res.json(data);
+    const user = await findUserById(req.session.userId);
+    if (!user) {
+      res.status(401).json({ error: 'Sesión no válida.' });
+      return;
+    }
+    const data = await getUserTicketsByEmail(user.email, user.email_verified);
+    res.json({
+      ...data,
+      smtpConfigured: isMailerConfigured(),
+    });
   } catch (err) {
     res.status(500).json({ error: err.message || 'Error al cargar tus entradas.' });
   }
@@ -408,7 +546,15 @@ app.get('/api/user/tickets', requireAuth, requireUser, async (req, res) => {
 
 app.get('/api/user/tickets/:id/png', requireAuth, requireUser, async (req, res) => {
   try {
-    const ticket = await getUserSingleTicket(req.session.userEmail, req.params.id);
+    const user = await findUserById(req.session.userId);
+    if (!user || !user.email_verified) {
+      res.status(403).json({
+        error: 'Debes verificar tu correo electrónico antes de descargar entradas.',
+      });
+      return;
+    }
+
+    const ticket = await getUserSingleTicket(user.email, req.params.id);
     if (!ticket) {
       res.status(404).json({ error: 'Entrada no encontrada para tu cuenta.' });
       return;
@@ -430,6 +576,40 @@ app.get('/api/user/tickets/:id/png', requireAuth, requireUser, async (req, res) 
     res.send(pngBuffer);
   } catch (err) {
     res.status(500).json({ error: err.message || 'Error al descargar la entrada.' });
+  }
+});
+
+app.get('/api/user/export-data', requireAuth, requireUser, async (req, res) => {
+  try {
+    const payload = await exportUserPersonalData(
+      req.session.userId,
+      req.session.userEmail
+    );
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="mis_datos_control_acceso_qr.json"`
+    );
+    res.send(JSON.stringify(payload, null, 2));
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Error al exportar tus datos.' });
+  }
+});
+
+app.delete('/api/user/account', requireAuth, requireUser, async (req, res) => {
+  try {
+    const password = req.body?.password;
+    const result = await deleteUserAccountAndData(
+      req.session.userId,
+      req.session.userEmail,
+      password
+    );
+    res.setHeader('Set-Cookie', buildSessionCookieHeader(req, '', true));
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({
+      error: err.message || 'No se pudo eliminar la cuenta.',
+    });
   }
 });
 
@@ -474,9 +654,9 @@ app.post('/api/admin/send-password-reset', requireAuth, requireAdmin, async (req
   }
 });
 
-// --- PLANTILLA GLOBAL EXCEL ---
+// --- PLANTILLA GLOBAL EXCEL (SOLO ORGANIZADORES / PUERTA) ---
 
-app.get('/api/attendees/template', requireAuth, async (_req, res) => {
+app.get('/api/attendees/template', requireAuth, requireStaff, async (_req, res) => {
   try {
     const buffer = await buildTemplateBuffer();
     res.setHeader(
