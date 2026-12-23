@@ -1,352 +1,284 @@
 # 🎟️ Control de Acceso QR
 
-![Licencia MIT](https://img.shields.io/badge/Licencia-MIT-22c55e?style=for-the-badge)
-![100% Gratis](https://img.shields.io/badge/Coste-100%25_Gratis-4f46e5?style=for-the-badge)
-![Idioma Español](https://img.shields.io/badge/Idioma-Espa%C3%B1ol-f59e0b?style=for-the-badge)
-![React + Express + Turso](https://img.shields.io/badge/Stack-React_%7C_Express_%7C_Turso-0f172a?style=for-the-badge)
+![Licencia MIT](https://img.shields.io/badge/Licencia-MIT-16a34a?style=for-the-badge)
+![100% Gratis](https://img.shields.io/badge/Coste-100%25_Gratis-003da5?style=for-the-badge)
+![Idioma Español](https://img.shields.io/badge/Idioma-Espa%C3%B1ol-d97706?style=for-the-badge)
+![React + Express + Turso](https://img.shields.io/badge/Stack-React_%7C_Express_%7C_Turso-0b1f44?style=for-the-badge)
 
-**Control de Acceso QR** es una aplicación web gratuita y de código abierto pensada para organizar el acceso con entradas QR en cualquier evento (festivales, campamentos, comidas, galas, asociaciones, grupos scouts...) de forma sencilla, rápida y **100 % gratuita**, sin necesidad de saber programar ni pagar programas caros.
+**Control de Acceso QR** es una plataforma web moderna, segura y **100 % gratuita** (código abierto MIT) para gestionar entradas con código QR en cualquier evento (festivales, conciertos, congresos, asociaciones, colegios, comidas, salas o actos privados), pensada tanto para **organizadores y personal de puerta** como para los **asistentes**.
 
-[![Desplegar gratis en Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Ffalinbt%2Fcontrol-de-acceso-qr&env=TURSO_DATABASE_URL,TURSO_AUTH_TOKEN,APP_PASSWORD&envDescription=Pega%20tu%20URL%20y%20Token%20gratuitos%20de%20Turso%20y%20elige%20tu%20contrase%C3%B1a%20de%20administrador)
+🌐 **Demo / Web en producción:** [https://control-de-acceso-qr.vercel.app](https://control-de-acceso-qr.vercel.app)
+
+[![Desplegar gratis en Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Ffalinbt%2Fcontrol-de-acceso-qr&env=TURSO_DATABASE_URL,TURSO_AUTH_TOKEN,APP_USERNAME,APP_PASSWORD,SESSION_SECRET&envDescription=Pega%20tu%20URL%20y%20Token%20gratuitos%20de%20Turso%2C%20tus%20credenciales%20de%20administrador%20y%20una%20clave%20secreta%20de%20sesi%C3%B3n)
 
 > ⭐ **¿Te ha resultado útil para tu evento o asociación?** Dale a la estrella (**Star**) arriba a la derecha para ayudar a que más gente encuentre esta herramienta gratuita.
 
-Con esta web puedes:
-- 📋 Subir una lista de asistentes desde **Excel** (o añadir personas a mano en 5 segundos).
-- 🎫 Generar **entradas bonitas con código QR** listas para **imprimir en folios A4** o para **descargar en un archivo `.zip`** y enviarlas por WhatsApp o correo.
-- 📱 Usar la **cámara de cualquier móvil** en la puerta del evento para comprobar si una entrada es válida, si ya se usó antes o si es falsa, con **colores gigantes y 3 sonidos muy distintos**.
-- 🗂️ Gestionar **varios eventos independientes** a la vez, cada uno con su propia página web y su propia **contraseña exclusiva** para los voluntarios de puerta.
+---
+
+## ✨ Qué incluye la aplicación
+
+* 🎨 **Identidad visual minimalista + Modo Claro / Oscuro / Automático:** paleta corporativa azul institucional (`#003DA5`) y blanco, logo transparente adaptable (azul en claro, blanco puro en oscuro) y selector de tema persistente sincronizado con el dispositivo.
+* 🏢 **Personalización de marca (White-Label):** sube tu propio logo (global, por organizador o por evento) y se aplica automáticamente en cabeceras, vista del escáner, tarjetas A4, PNG/ZIP y **centrado dentro de cada código QR** (corrección **Nivel H 30 %** sobre fondo blanco puro de máximo contraste).
+* 🔐 **Firma criptográfica ES256 y Modo Offline cifrado:** cada entrada QR se firma con **ECDSA P-256 (`ES256`)** para impedir falsificaciones y poder validar entradas incluso **sin conexión a internet** descargando la caché cifrada (`AES-256-GCM` en IndexedDB) con **sincronización automática** al volver la señal.
+* 📱 **Escáner profesional en puerta:**
+  * **Modo ráfaga (escaneo continuo)** o lectura paso a paso.
+  * **Modo consulta (sin quemar la entrada)** para inspeccionar datos y etiquetas sin marcarla como usada.
+  * **Control Anti-passback** configurable por evento (en minutos).
+  * **Banners visuales grandes** al escanear (`VIP`, `MENOR DE EDAD`, `CON CONSUMICIÓN`, `PRENSA`, `PERSONAL` o cualquier etiqueta permanente creada por el organizador).
+  * **Trazabilidad de duplicados** con hora exacta de primera entrada y *"hace X minutos"*.
+  * **Feedback sonoro (Web Audio) y háptico (vibración)** claramente diferenciado.
+  * **Linterna/flash**, **cambio rápido de cámara (Trasera ↔ Frontal)**, **historial instantáneo** y **búsqueda manual de respaldo** por nombre, correo, DNI o código.
+* 👥 **Multi-organizador (`admin` + Gestores autorizados + Códigos de evento):**
+  * El administrador principal (`admin` / `admin` por defecto) puede **crear, revocar al instante, reactivar, limitar eventos (`max_events`), establecer caducidad y restablecer claves** a cuentas de organizadores externos, con **mensaje de bienvenida listo para copiar**.
+  * Cada gestor tiene su espacio aislado (solo ve sus eventos), su propia marca blanca, sus etiquetas permanentes y cambio obligatorio/voluntario de contraseña.
+  * Los solicitantes pueden pedir acceso desde el botón **Crear usuario** del acceso de organizadores.
+* 🎫 **Portal de Asistentes ("Mis Entradas"):**
+  * Los asistentes entran con su correo y contraseña, verifican su cuenta y consultan sus entradas **Próximas** y **Caducadas** con estado de acceso en tiempo real.
+  * **Vista ampliada del QR a pantalla completa** sobre lienzo blanco de alta luminancia con **Screen Wake Lock** para que la pantalla no se apague en la cola.
+  * Descarga individual en PNG y botones **¿Has olvidado tu contraseña?** + herramientas **RGPD/LOPDGDD** (exportar datos JSON y eliminar cuenta y datos en cascada).
+* 📋 **Excel (`.xlsx`), impresión A4 y descarga ZIP:** plantilla descargable, importación inteligente (añadir/actualizar o reemplazar), generación automática de códigos únicos firmados, impresión limpia en A4 con líneas de corte y descarga masiva de entradas completas en `.zip`.
+* 🛡️ **Seguridad y cumplimiento legal España/UE (RGPD, LOPDGDD, LSSI-CE):** páginas públicas `/privacidad`, `/terminos`, `/cookies` y `/aviso-legal`, casillas de consentimiento desmarcadas por defecto, declaración de 14+ años, `scrypt`, cifrado en reposo `AES-256-GCM`, rate limiting y protección contra inyección de fórmulas Excel.
 
 ---
 
 ## 📑 Índice
 
 1. [Parte 1: Tutorial completo de uso paso a paso (con capturas)](#-parte-1-tutorial-completo-de-uso-paso-a-paso)
-   - [Paso 1: Entrar en la web con contraseña](#paso-1-entrar-en-la-web-con-contraseña)
-   - [Paso 2: El Menú de Bienvenida y crear un evento nuevo](#paso-2-el-menú-de-bienvenida-y-crear-un-evento-nuevo)
+   - [Paso 1: Pantalla de inicio (Asistentes, Organizadores y Solicitud de cuenta)](#paso-1-pantalla-de-inicio-asistentes-organizadores-y-solicitud-de-cuenta)
+   - [Paso 2: Menú de Eventos, Gestión de Gestores, Marca Blanca y Etiquetas](#paso-2-menú-de-eventos-gestión-de-gestores-marca-blanca-y-etiquetas)
    - [Paso 3: Subir tu Excel o añadir personas a mano (Gestión y Excel)](#paso-3-subir-tu-excel-o-añadir-personas-a-mano-gestión-y-excel)
    - [Paso 4: Imprimir entradas en papel A4 o descargarlas en ZIP](#paso-4-imprimir-entradas-en-papel-a4-o-descargarlas-en-zip)
-   - [Paso 5: Escanear entradas en la puerta con el móvil](#paso-5-escanear-entradas-en-la-puerta-con-el-móvil)
-   - [Paso 6: Cambiar de evento o cerrar sesión](#paso-6-cambiar-de-evento-o-cerrar-sesión)
+   - [Paso 5: Escáner profesional en puerta (online y offline)](#paso-5-escáner-profesional-en-puerta-online-y-offline)
+   - [Paso 6: Portal de Asistentes ("Mis Entradas") y QR ampliado](#paso-6-portal-de-asistentes-mis-entradas-y-qr-ampliado)
 2. [Parte 2: Cómo publicar tu web gratis en internet con Vercel y Turso](#-parte-2-cómo-publicar-tu-web-gratis-en-internet-con-vercel-y-turso)
-   - [Mini diccionario para principiantes (sin tecnicismos)](#mini-diccionario-para-principiantes-sin-tecnicismos)
+   - [Mini diccionario para principiantes](#mini-diccionario-para-principiantes-sin-tecnicismos)
    - [Paso A: Crear tu base de datos gratuita en Turso](#paso-a-crear-tu-base-de-datos-gratuita-en-turso)
    - [Paso B: Publicar la web gratis en Vercel](#paso-b-publicar-la-web-gratis-en-vercel)
-   - [Paso C: Cómo cambiar tu contraseña de administrador en Vercel](#paso-c-cómo-cambiar-tu-contraseña-de-administrador-en-vercel)
-3. [Parte 3: Cómo hacer que funcione en tu propio ordenador (localhost)](#-parte-3-cómo-hacer-que-funcione-en-tu-propio-ordenador-localhost)
-   - [¿Qué significa "localhost"?](#qué-significa-localhost)
-   - [Paso 1: Instalar Node.js (solo se hace una vez)](#paso-1-instalar-nodejs-solo-se-hace-una-vez)
-   - [Paso 2: Descargar el proyecto en tu ordenador](#paso-2-descargar-el-proyecto-en-tu-ordenador)
-   - [Paso 3: Crear el archivo de claves (.env)](#paso-3-crear-el-archivo-de-claves-env)
-   - [Paso 4: Encender la web desde la Terminal (Mac y Windows)](#paso-4-encender-la-web-desde-la-terminal-mac-y-windows)
+   - [Paso C: Variables de entorno y cómo cambiar credenciales en Vercel](#paso-c-variables-de-entorno-y-cómo-cambiar-credenciales-en-vercel)
+3. [Parte 3: Cómo hacer que funcione en tu propio ordenador (`localhost`)](#-parte-3-cómo-hacer-que-funcione-en-tu-propio-ordenador-localhost)
+   - [Paso 1: Instalar Node.js](#paso-1-instalar-nodejs-solo-se-hace-una-vez)
+   - [Paso 2: Descargar el proyecto](#paso-2-descargar-el-proyecto-en-tu-ordenador)
+   - [Paso 3: Crear el archivo de claves (`.env`)](#paso-3-crear-el-archivo-de-claves-env)
+   - [Paso 4: Encender la web desde la Terminal](#paso-4-encender-la-web-desde-la-terminal-mac-y-windows)
    - [Paso 5: Abrir la web en tu ordenador y en tu móvil por Wi-Fi](#paso-5-abrir-la-web-en-tu-ordenador-y-en-tu-móvil-por-wi-fi)
-4. [Parte 4: Dudas frecuentes y solución rápida de problemas](#-parte-4-dudas-frecuentes-y-solución-rápida-de-problemas)
+4. [Parte 4: Verificación automática de seguridad y dudas frecuentes](#-parte-4-verificación-automática-de-seguridad-y-dudas-frecuentes)
 
 ---
 
 # 📘 Parte 1: Tutorial completo de uso paso a paso
 
-No necesitas instalar nada en el móvil ni en el ordenador para usar la web una vez publicada: solo tienes que abrir su enlace en el navegador (Chrome, Safari, Edge...).
+No necesitas instalar nada en el móvil ni en el ordenador para usar la web una vez publicada: solo abre su enlace en Chrome, Safari o Edge. Arriba a la derecha encontrarás siempre el selector **Claro / Oscuro / Auto**.
 
 ---
 
-### Paso 1: Entrar en la web con contraseña
+### Paso 1: Pantalla de inicio (Asistentes, Organizadores y Solicitud de cuenta)
 
-Nada más abrir la web verás una pantalla de bloqueo para evitar que personas ajenas puedan ver los nombres de tus invitados o cambiar la lista:
+![Pantalla de acceso](docs/screenshots/01-pantalla-acceso.png)
 
-![Pantalla de acceso con contraseña](docs/screenshots/01-pantalla-acceso.png)
+Al entrar en la web verás dos modos de acceso:
 
-Existen **dos tipos de contraseñas** que puedes escribir aquí:
-1. **Contraseña de Administrador** *(por defecto es `admin`, aunque puedes cambiarla por la que quieras)*: te da **control total** para ver todos los eventos, crear nuevos, borrarlos y entrar en cualquiera.
-2. **Contraseña exclusiva de un evento** *(opcional, la eliges tú al crear cada evento)*: si se la das a un voluntario que va a estar en la puerta escaneando, al escribirla entrará **únicamente a ese evento** y **no podrá ver ni tocar ningún otro evento**.
-
-Escribe la contraseña (puedes pulsar el icono del ojo para ver lo que escribes) y pulsa el botón azul **Entrar**.
+1. **Asistentes ("Mis Entradas"):**
+   * Los invitados entran con su **correo electrónico y contraseña** (o pulsan **Crear cuenta** aceptando la Política de Privacidad, Términos y confirmación de 14+ años).
+   * Si olvidan su clave, disponen del botón **¿Has olvidado tu contraseña?**, que les indica que acudan al administrador o al lugar/organización del evento para solicitar un enlace de restablecimiento.
+2. **Organizadores / Gestor de Puerta** *(botón inferior)*:
+   * **Usuario y clave:** entra como administrador principal (`admin` / `admin` por defecto) o con una cuenta de **gestor autorizado** creada por el administrador.
+   * **Código evento:** introduce la contraseña exclusiva de un evento concreto para dar acceso de puerta únicamente a ese evento (sin poder ver otros).
+   * **Crear usuario (Solicitar cuenta de organizador):** abre una guía con un botón directo para solicitar acceso por correo electrónico al administrador.
 
 ---
 
-### Paso 2: El Menú de Bienvenida y crear un evento nuevo
-
-Si has entrado como **Administrador**, llegarás al **Menú de Bienvenida**, donde aparecen todos tus eventos creados y el botón para crear uno nuevo:
+### Paso 2: Menú de Eventos, Gestión de Gestores, Marca Blanca y Etiquetas
 
 ![Menú de bienvenida y creación de nuevo evento](docs/screenshots/02-menu-eventos.png)
 
-#### Cómo crear un evento nuevo:
-1. Pulsa el botón blanco **Crear nuevo evento** (arriba a la derecha del recuadro azul oscuro).
-2. Rellena los campos:
-   - **Nombre del Evento \*** *(obligatorio)*: por ejemplo `Festival Scout Primavera 2026`.
-   - **Fecha y Hora** *(opcional)*: por ejemplo `18 de Mayo · 18:30h`. Aparecerá impreso en todas las entradas.
-   - **Lugar / Ubicación** *(opcional)*: por ejemplo `Auditorio Municipal`. También aparecerá en las entradas.
-   - **Contraseña exclusiva de acceso a este evento** *(opcional)*: si escribes aquí una palabra clave (o pulsas **Generar clave** para que la invente automáticamente), cualquier persona que entre con esa clave solo podrá abrir **este evento**.
-3. Pulsa **Crear y abrir evento**. Automáticamente se creará una dirección web propia para ese evento (por ejemplo `/evento/festival-scout-primavera-2026`) y entrarás dentro.
+Al entrar como **Administrador** o **Gestor autorizado**, verás tu panel principal:
 
-#### Qué puedes hacer en cada tarjeta de evento:
-- **Abrir evento →**: entra a gestionar las listas, entradas y escáner de ese evento.
-- **🔗 Enlace**: copia el enlace web directo de ese evento para enviarlo por WhatsApp a tu equipo.
-- **🔑 Clave exclusiva**: pulsa el ojo para ver la contraseña de puerta o el botón de copiar para compartirla fácilmente.
-- **🗑️ Papelera**: elimina ese evento y todos sus asistentes (siempre pide confirmación antes de borrar).
+* **Crear nuevo evento:** define Nombre del Evento, Fecha (calendario y texto), Ubicación, **Anti-passback (minutos)** y una **Contraseña exclusiva de puerta** opcional. Cada evento obtiene automáticamente su propia URL `/evento/nombre-del-evento`.
+* **Cuentas de Gestores / Organizadores *(solo admin)*:**
+  * Crea cuentas de gestor con usuario, nombre/organización, contraseña inicial, **límite opcional de eventos (`max_events`)**, **fecha de caducidad opcional** y cambio obligatorio de contraseña en el primer acceso.
+  * Al crear o restablecer una cuenta, aparece un cuadro con el botón **Copiar mensaje de bienvenida** listo para enviar al solicitante.
+  * El botón **Revocar** cierra la sesión activa de ese gestor **al instante** (sin esperar a que caduque su cookie).
+* **Etiquetas visuales permanentes:** además de las predeterminadas (`PERSONAL`, `FAMILIA`, `VIP`, `MENOR DE EDAD`, `CON CONSUMICIÓN`, `PRENSA`), puedes crear tus propias etiquetas permanentes (ej. `BACKSTAGE`, `INVITADO`, `SIN ALCOHOL`) eligiendo su color semántico.
+* **Personalización de marca (White-Label):** sube tu logo (`PNG`, `JPG`, `WEBP` o `SVG`, máx. 2 MB), comprueba en tiempo real cómo se ve en la cabecera y dentro de un QR de prueba, y restaura el logo oficial cuando quieras. Cada gestor tiene su propio logo por defecto sin pisar al resto.
+* **Restablecer contraseña de un asistente *(solo admin)*:** introduce el correo de cualquier asistente para enviarle un enlace seguro de restablecimiento (válido 1 hora) vía Gmail SMTP o copiar el enlace manualmente.
 
 ---
 
 ### Paso 3: Subir tu Excel o añadir personas a mano (Gestión y Excel)
 
-Al abrir un evento entrarás directamente en la primera pestaña: **Gestión y Excel**. Aquí controlas toda la lista de asistentes:
-
 ![Pestaña Gestión y Excel con asistentes y alta manual](docs/screenshots/03-gestion-excel.png)
 
-#### 1. Contadores en tiempo real (parte superior)
-Siempre verás 3 tarjetas grandes que se actualizan al instante conforme la gente entra por la puerta:
-- **Total asistentes**: cuántas personas hay apuntadas.
-- **Han entrado**: cuántas personas han pasado ya el QR (con porcentaje y barra verde).
-- **Pendientes**: cuántas faltan por llegar.
+Dentro de cualquier evento, la pestaña **Gestión y Excel** ofrece:
 
-#### 2. Subir un archivo Excel (`.xlsx`)
-Si ya tienes la lista de asistentes en Excel:
-1. Tu archivo Excel (`.xlsx`) debe tener exactamente estas **7 columnas en la primera fila**:
-   `Nombre` | `Apellidos` | `Email` | `Tipo_Entrada` | `Codigo_Unico` | `Ha_Entrado` | `Hora_Entrada`
-   > 💡 **Truco fácil:** si no quieres crear el Excel desde cero, pulsa el botón **Plantilla (.xlsx)** para descargar un archivo de ejemplo ya preparado con esas 7 columnas exactas y rellénalo con tus datos.
-2. **No hace falta inventar códigos:** si dejas la columna `Codigo_Unico` vacía, la web inventará automáticamente un código único e irrepetible para cada persona (por ejemplo `EVT-8F3K9A`). Si dejas `Ha_Entrado` vacía, la pondrá automáticamente en `NO`.
-3. Arrastra tu archivo al recuadro punteado (o haz clic en él para buscarlo en tu ordenador).
-   - Si ya había personas cargadas, puedes elegir entre **Añadir / actualizar asistentes** (no borra a los que ya estaban) o **Reemplazar toda la lista actual**.
-
-#### 3. Añadir personas a mano sin borrar el Excel
-¿Se ha apuntado alguien a última hora o se te olvidó meter a una familia en el Excel? Usa la sección **Añadir asistente manualmente**:
-1. Escribe su **Nombre** (obligatorio), **Apellidos** y **Email** (opcional).
-2. En **Tipo de Entrada**, elige en el desplegable entre **Familia** *(opción predeterminada)*, **Jefe**, **Jefa** o **Rover**.
-   - Si necesitas un tipo distinto (por ejemplo `VIP`, `Invitado`, `Prensa`...), pulsa el botón **Otro** al lado del desplegable y escríbelo libremente.
-3. Deja el **Código Único** vacío para que se genere automáticamente (o escribe uno personalizado) y pulsa **Añadir asistente**.
-
-#### 4. Buscar, filtrar, corregir errores y exportar el Excel final
-- **Buscador y filtros**: escribe cualquier nombre, apellido o código para encontrar a alguien al instante, o filtra por **Todos**, **Pendientes** o **Han entrado**.
-- **Corregir un escaneo accidental**: al final de cada fila hay un botón pequeño (**Marcar SÍ** / **Cambiar a NO**) por si alguien escaneó un QR sin querer y necesitas devolverlo a `NO`, o si quieres dar paso manual a alguien que olvidó su entrada.
-- **Exportar Excel Actualizado (.xlsx)**: botón verde que descarga un Excel idéntico al original, pero ya completado con todos los códigos QR generados, quién ha entrado (`SÍ`/`NO`) y la hora exacta a la que entró cada persona.
-- **Reiniciar lista**: vacía todos los asistentes de ese evento (pide confirmación antes de borrar).
+1. **Contadores en tiempo real:** Total asistentes, Han entrado (con porcentaje y barra verde) y Pendientes.
+2. **Control Anti-passback del evento:** ajusta en cualquier momento los minutos de bloqueo tras un escaneo (`0` = desactivado).
+3. **Importar y Exportar Excel (`.xlsx`):**
+   * Columnas obligatorias: `Nombre`, `Apellidos`, `Email`, `Tipo_Entrada`, `Codigo_Unico`, `Ha_Entrado`, `Hora_Entrada`.
+   * Columnas opcionales admitidas: `DNI`, `Telefono`, `Etiquetas` (separadas por comas).
+   * Pulsa **Plantilla (.xlsx)** para descargar un archivo listo para rellenar. Si dejas `Codigo_Unico` vacío se genera automáticamente (`EVT-XXXXXX`) y se firma criptográficamente con **ES256**.
+   * **Exportar Excel Actualizado (.xlsx):** descarga la lista con los códigos generados, quién ha entrado (`SÍ`/`NO`) y la hora exacta de acceso (con protección anti-inyección de fórmulas Excel).
+4. **Añadir asistente manualmente:** añade personas de última hora eligiendo tipo de entrada (**`Familia`**, **`Personal`** o **"Otro"**), DNI/teléfono opcionales y seleccionando sus **etiquetas visuales** con un clic.
+5. **Tabla interactiva:** busca por nombre, correo, DNI, etiqueta o código, filtra por estado y corrige cualquier entrada manualmente con **Marcar SÍ / Cambiar a NO**.
 
 ---
 
 ### Paso 4: Imprimir entradas en papel A4 o descargarlas en ZIP
 
-Pulsa la segunda pestaña de arriba: **Entradas para Imprimir**. Aquí la web convierte automáticamente a cada asistente en una entrada con su código QR único:
-
 ![Pestaña Entradas para Imprimir con tarjetas y códigos QR](docs/screenshots/04-entradas-imprimir.png)
 
-1. **Personalizar el encabezado**: arriba puedes escribir o corregir el **Título del Evento**, la **Fecha y Hora** y la **Ubicación**. Si pulsas **Guardar datos del evento**, quedará guardado para siempre.
-2. **Opción A — Imprimir en papel o guardar en PDF**:
-   - Pulsa el botón negro **Imprimir / Guardar en PDF**.
-   - Se abrirá la ventana de impresión ocultando todos los menús y botones de la web: solo quedarán las entradas limpias en formato **A4** (2 columnas por hoja), con líneas discontinuas para recortar fácilmente con tijeras y un código QR grande (3,4 × 3,4 cm) para lectura ultrarrápida.
-3. **Opción B — Descargar todas las entradas completas en `.zip` (ideal para enviar por WhatsApp)**:
-   - Pulsa el botón **Descargar entradas completas (.zip)**.
-   - Se descargará una carpeta comprimida con una **imagen PNG individual por cada asistente** (nombrada con su `Nombre_Apellidos.png`).
-   - Cada imagen incluye la **entrada completa diseñada**: nombre del evento, fecha, lugar, etiqueta de color con su tipo de entrada, nombre y apellidos en grande, código QR grande y código escrito debajo:
+1. **Personalización de marca del evento:** si este evento tiene un patrocinador o marca concreta, puedes subirle un logo propio aquí mismo (con vista previa en vivo y botón de restaurar).
+2. **Encabezado de las entradas:** edita y guarda Título, Fecha y Ubicación.
+3. **Imprimir / Guardar en PDF:** abre una vista limpia en **A4** (2 columnas por hoja, siempre sobre fondo blanco puro incluso si navegas en Modo Oscuro) con líneas de corte discontinuas y QR Nivel H (3,4 × 3,4 cm) con el logo incrustado y firma `ES256`.
+4. **Descargar entradas completas (.zip):** genera un `.zip` con una entrada PNG individual diseñada por cada asistente (`Nombre_Apellidos.png`), lista para enviar por WhatsApp o correo:
 
 ![Ejemplo de entrada completa descargada en el archivo ZIP](docs/screenshots/05-entrada-completa-zip.png)
 
 ---
 
-### Paso 5: Escanear entradas en la puerta con el móvil
-
-Pulsa la tercera pestaña: **Lector de Acceso (Escáner)**. Esta pantalla está diseñada con botones grandes y colores llamativos para usarla directamente desde uno o varios teléfonos móviles a la vez en la entrada del evento:
+### Paso 5: Escáner profesional en puerta (online y offline)
 
 ![Pestaña Lector de Acceso con alerta verde de acceso permitido](docs/screenshots/06-escaner-qr.png)
 
-1. **Activar la cámara**: la web intenta abrir automáticamente la cámara trasera del móvil (si te pide permiso de cámara, pulsa **Permitir**). También tienes botones para **Activar/Detener cámara** y para cambiar entre cámara trasera y delantera.
-2. **Validación manual (por si un papel está arrugado o roto)**: debajo de la cámara hay un cuadro de texto donde puedes escribir el código que aparece debajo del QR (por ejemplo `EVT-8F3K9A`) y pulsar **Enter** o **Validar código**.
-3. **Qué ocurre al leer un código QR (3 casos y 3 sonidos distintos)**:
-   - 🟢 **VERDE — `ACCESO PERMITIDO`** *(sonido: acorde alegre ascendente de 3 notas)*: la entrada es válida y nunca se había usado. Se marca automáticamente como `SÍ` en la base de datos junto a la hora exacta (`HH:MM:SS`) y muestra el nombre, tipo de entrada y código.
-   - 🟠 **NARANJA / ROJO — `ENTRADA YA UTILIZADA`** *(sonido: doble alerta bitonal de aviso)*: alguien está intentando entrar con un QR que ya pasó antes. **No borra ni cambia la hora original** y te avisa claramente mostrando el dueño de la entrada y la **hora exacta a la que ya entró anteriormente**.
-   - 🔴 **ROJO — `CÓDIGO NO ENCONTRADO EN LA LISTA`** *(sonido: triple zumbido grave muy distinguible)*: ese código QR no pertenece a este evento o no existe.
-4. **Probar los 3 tonos**: justo encima de la cámara tienes 3 botoncitos (**✓ Permitido**, **⚠ Duplicado**, **✕ No encontrado**) para comprobar el volumen del móvil y reconocer cada sonido antes de abrir puertas.
-5. **Pausa automática de 2,5 segundos**: tras cada lectura válida o duplicada, el escáner hace una pequeña pausa de 2,5 segundos (verás una barrita blanca bajando) para que puedas retirar la entrada sin que la cámara la lea dos veces por error.
+Diseñado para móvil o tablet en la puerta del evento:
+
+* **Barra Offline y Caché Cifrada:**
+  * Pulsa **Descargar caché cifrada** antes de abrir puertas: descarga las entradas y la clave pública `ES256` cifradas con `AES-256-GCM` en el dispositivo.
+  * Si falla la cobertura o el Wi-Fi, el escáner sigue validando **sin conexión**, verificando las firmas criptográficas y detectando duplicados locales.
+  * Al recuperar internet, **sincroniza automáticamente** los escaneos pendientes y te avisa si hubo algún conflicto entre puertas.
+* **Modos y controles prácticos:**
+  * **Ráfaga ON/OFF:** escaneo continuo sin cerrar ventanas manualmente vs. confirmación manual paso a paso.
+  * **Consulta ON/OFF:** lee el QR y muestra todos los datos y etiquetas **sin quemar la entrada**.
+  * **Linterna**, **Trasera / Frontal** (ideal para modo tótem), **Sonido** y **Vibración háptica** independientes.
+* **Resultados visuales, etiquetas grandes y sonidos/vibraciones diferenciados:**
+  * 🟢 **VERDE (`#16A34A`) — `ACCESO PERMITIDO`:** acorde ascendente + vibración doble corta, sello `✓ Firma ES256` y **banners grandes** con las etiquetas del asistente (`VIP`, `MENOR DE EDAD`, `CON CONSUMICIÓN`, `PRENSA`, personalizadas...).
+  * 🔴🟠 **ROJO / ÁMBAR — `ENTRADA YA UTILIZADA`:** doble alerta bitonal + vibración de aviso, mostrando la **hora exacta original** y **hace cuántos minutos entró**.
+  * 🟠 **ÁMBAR (`#D97706`) — `BLOQUEO ANTI-PASSBACK`:** indica los segundos restantes de la ventana de bloqueo configurada.
+  * 🔴 **ROJO (`#DC2626`) — `FIRMA QR INVÁLIDA / FALSIFICADA` o `CÓDIGO NO ENCONTRADO`:** triple zumbido grave + vibración larga.
+* **Búsqueda manual de respaldo:** busca por **nombre, correo, DNI o código** (tanto online como offline) y valida en un toque si un asistente se queda sin batería o tiene la pantalla rota.
+* **Historial instantáneo:** muestra los últimos escaneos realizados en ese dispositivo con hora exacta, etiquetas y estado.
 
 ---
 
-### Paso 6: Cambiar de evento o cerrar sesión
+### Paso 6: Portal de Asistentes ("Mis Entradas") y QR ampliado
 
-- Si eres **Administrador**, en la esquina superior derecha verás el botón **Cambiar de evento** (en móvil aparece como **Eventos**). Al pulsarlo, te pedirá confirmación en una ventana antes de volver al menú principal de todos tus eventos.
-- El botón **Salir** bloquea la web inmediatamente y vuelve a pedir contraseña.
+* Cada asistente ve sus entradas separadas en **Próximas** y **Caducadas**, con el estado de acceso actualizado (`Válida` / `Ya accediste a las HH:MM:SS`).
+* Al pulsar **Mostrar QR en grande** (o tocar el QR), se abre un pase a pantalla completa sobre fondo blanco puro (`#FFFFFF`) de máxima luminancia activando **Screen Wake Lock** para evitar que el móvil se atenúe o bloquee en la puerta.
+* Incluye descarga directa de cada entrada en **PNG**, exportación de datos personales (**JSON**, Arts. 15/20 RGPD) y borrado inmediato de cuenta y datos (**Art. 17 RGPD**).
 
 ---
 
 # ☁️ Parte 2: Cómo publicar tu web gratis en internet con Vercel y Turso
 
-Si quieres tener tu propia copia de esta aplicación **funcionando las 24 horas en internet, gratis y accesible desde cualquier móvil del mundo** (sin encender tu ordenador), solo necesitas seguir estos pasos. No hace falta saber programar.
-
 ### Mini diccionario para principiantes (sin tecnicismos)
 
-Para que la web funcione gratis en internet, se usan 3 páginas gratuitas que trabajan juntas como un equipo:
-1. **GitHub** (`github.com`): es como un **Google Drive para guardar los archivos de tu web**.
-2. **Turso** (`turso.tech`): es la **libreta digital en la nube** donde se guardan tus eventos, los nombres de los asistentes y quién ha entrado (así nunca se borran los datos).
-3. **Vercel** (`vercel.com`): es el **escaparate gratuito** que coge los archivos de GitHub, los conecta con Turso y te regala un enlace público seguro con candado HTTPS (como `https://mi-control-qr.vercel.app`) para que la cámara del móvil funcione en cualquier sitio.
+1. **GitHub** (`github.com`): guarda el código de tu web en la nube.
+2. **Turso** (`turso.tech`): base de datos gratuita en la nube (SQLite/libSQL) donde se guardan tus eventos, gestores, asistentes, etiquetas y escaneos.
+3. **Vercel** (`vercel.com`): aloja tu web gratis 24/7 con certificado HTTPS automático (`https://tu-web.vercel.app`) para que la cámara del móvil funcione en cualquier lugar.
 
 ---
 
 ### Paso A: Crear tu base de datos gratuita en Turso
 
-1. Entra en [https://turso.tech](https://turso.tech) y pulsa **Sign Up** (puedes entrar con tu cuenta de GitHub o Google, es gratis y no pide tarjeta).
-2. Una vez dentro de tu panel de Turso, pulsa **Create Database** (Crear base de datos).
-3. Ponle un nombre sencillo sin espacios, por ejemplo `control-acceso-qr`, deja la región por defecto y pulsa **Create**.
-4. Cuando se cree, entra en esa base de datos y copia **2 datos** en un bloc de notas temporal (los necesitarás en el Paso B):
-   - **Database URL**: empieza siempre por `libsql://...` (ejemplo: `libsql://mi-bd-usuario.turso.io`).
-   - **Auth Token**: pulsa el botón **Create Token** (permisos *Read & Write* / Lectura y Escritura) y copia el código largo que aparece.
-   > 🔒 **Importante:** guarda ese token en un sitio privado y **nunca lo publiques en internet**.
+1. Entra en [https://turso.tech](https://turso.tech) y crea tu cuenta gratuita (sin tarjeta).
+2. Pulsa **Create Database**, elige un nombre (ej. `control-acceso-qr`) y preferiblemente una región europea (ej. Irlanda/Fráncfort para RGPD).
+3. Copia tus 2 credenciales privadas:
+   * **Database URL** (`libsql://...`)
+   * **Auth Token** (*Create Token* con permisos *Read & Write*).
 
 ---
 
 ### Paso B: Publicar la web gratis en Vercel
 
-1. **Sube este proyecto a tu cuenta de GitHub**:
-   - Entra en [https://github.com/new](https://github.com/new), crea un repositorio **Private** (Privado) y sube los archivos de este proyecto (sin subir ningún archivo `.env`).
-2. **Entra en Vercel**:
-   - Ve a [https://vercel.com/new](https://vercel.com/new) e inicia sesión con tu cuenta de **GitHub** (plan gratuito *Hobby*).
-3. **Importa tu repositorio**:
-   - En la lista verás tu repositorio `control-de-acceso-qr`. Pulsa el botón negro **Import**.
-4. **Añade las 3 claves secretas (Environment Variables)**:
-   - En la pantalla de configuración que aparece, busca y abre la sección **Environment Variables** (Variables de entorno).
-   - Aquí le decimos a Vercel dónde está tu base de datos de Turso y cuál será tu contraseña de administrador. Añade estas **3 filas** (una en *Key/Name* y su valor en *Value*, pulsando *Add* tras cada una):
-
-   | Name (Nombre exacto) | Value (Qué debes pegar aquí) |
-   | :--- | :--- |
-   | `TURSO_DATABASE_URL` | La dirección `libsql://...` que copiaste de Turso en el Paso A |
-   | `TURSO_AUTH_TOKEN` | El token largo que copiaste de Turso en el Paso A |
-   | `APP_PASSWORD` | La contraseña de administrador que tú elijas (por ejemplo `admin` o una clave personal) |
-
-5. **Pulsa el botón azul `Deploy`**:
-   - Espera unos 30–60 segundos mientras Vercel construye tu web automáticamente (ya viene configurado todo en `vercel.json`, no tienes que tocar ningún ajuste técnico).
-   - Cuando salga la pantalla de confeti (**Congratulations!**), haz clic en la vista previa o en el enlace `https://tu-proyecto.vercel.app`.
-   - ¡Listo! Ya puedes abrir ese enlace desde cualquier móvil en 4G/5G o Wi-Fi y empezar a crear tus eventos (las tablas de la base de datos se crean solas la primera vez que entras).
+1. Sube o haz *Fork* de este repositorio en GitHub (sin subir nunca tu archivo `.env`).
+2. Entra en [https://vercel.com/new](https://vercel.com/new) e importa tu repositorio `control-de-acceso-qr`.
+3. Abre **Environment Variables** y configura las variables indicadas en el Paso C.
+4. Pulsa **Deploy**. En ~30 segundos tu web estará online y las tablas se crearán automáticamente en Turso.
 
 ---
 
-### Paso C: Cómo cambiar tu contraseña de administrador en Vercel
+### Paso C: Variables de entorno y cómo cambiar credenciales en Vercel
 
-Si algún día quieres cambiar la contraseña principal de administrador:
-1. Entra en [https://vercel.com](https://vercel.com) y haz clic en tu proyecto `control-de-acceso-qr`.
-2. Ve arriba a **Settings** → en el menú izquierdo pulsa **Environment Variables**.
-3. Busca `APP_PASSWORD`, pulsa los tres puntitos (`...`) → **Edit**, escribe la nueva contraseña y guarda (**Save**).
-4. Ve arriba a **Deployments**, pulsa los tres puntitos (`...`) del último despliegue y elige **Redeploy** para que la nueva contraseña entre en vigor.
+Consulta el archivo [.env.example](.env.example) del repositorio. Estas son las variables disponibles:
+
+| Variable | Obligatoria | Descripción |
+| :--- | :---: | :--- |
+| `TURSO_DATABASE_URL` | Sí | URL `libsql://...` de tu base de datos Turso |
+| `TURSO_AUTH_TOKEN` | Sí | Token de lectura/escritura de Turso |
+| `APP_USERNAME` | Recomendada | Usuario del administrador principal (por defecto `admin`) |
+| `APP_PASSWORD` | Sí | Contraseña del administrador principal (en local por defecto `admin`) |
+| `SESSION_SECRET` | Recomendada | Cadena aleatoria larga (≥ 32 caracteres) para firmar sesiones y cifrar claves |
+| `SMTP_USER` | Opcional | Cuenta Gmail para enviar correos de verificación y restablecimiento |
+| `SMTP_PASS` | Opcional | Contraseña de aplicación de 16 caracteres de Gmail |
+| `APP_TIMEZONE` | Opcional | Zona horaria para horas de acceso (por defecto `Europe/Madrid`) |
+| `QR_SIGNING_PRIVATE_KEY` | Opcional | Clave privada PEM ECDSA P-256 personalizada (si se omite, se deriva determinísticamente de `SESSION_SECRET`) |
+
+Para cambiar cualquier variable en Vercel: **Settings → Environment Variables → Edit → Save**, y luego **Deployments → `...` → Redeploy**.
 
 ---
 
 # 💻 Parte 3: Cómo hacer que funcione en tu propio ordenador (`localhost`)
 
-### ¿Qué significa "localhost"?
-
-Significa que **tu propio ordenador hace de servidor privado**. La web funciona directamente en tu PC o Mac, y cualquier móvil conectado a la **misma red Wi-Fi** que tu ordenador puede conectarse a ella para escanear códigos QR.
-
----
-
 ### Paso 1: Instalar Node.js (solo se hace una vez)
-
-**Node.js** es el motor gratuito que permite ejecutar esta web en tu ordenador (es como instalar Java o un lector de PDF, solo hay que hacerlo una vez):
-1. Entra en [https://nodejs.org](https://nodejs.org).
-2. Descarga el botón grande verde que dice **LTS** (versión recomendada).
-3. Abre el instalador descargado y pulsa **Siguiente / Continuar** hasta terminar la instalación.
-
----
+Descarga e instala la versión **LTS** desde [https://nodejs.org](https://nodejs.org).
 
 ### Paso 2: Descargar el proyecto en tu ordenador
-
-1. En esta página de GitHub, pulsa el botón verde **`<> Code`** (arriba a la derecha) y elige **Download ZIP**.
-2. Descomprime el archivo `.zip` en una carpeta fácil de encontrar (por ejemplo en tu carpeta `Documentos`, dejándola con el nombre `control-de-acceso-qr`).
-
----
+Descarga el ZIP desde el botón verde **`<> Code`** de GitHub (o clona con `git clone`) y descomprímelo en tu carpeta de trabajo.
 
 ### Paso 3: Crear el archivo de claves (`.env`)
-
-Dentro de la carpeta del proyecto (al mismo nivel donde ves `package.json` y `README.md`):
-1. Busca el archivo llamado `.env.example`, haz una copia suya y cámbiale el nombre a **`.env`** *(exactamente un punto seguido de `env`, sin `.txt` al final)*.
-2. Ábrelo con un editor de texto sencillo (Bloc de Notas en Windows o TextEdit en Mac) y pega tus 3 datos así:
+Copia `.env.example` como **`.env`** y rellena tus valores:
 
 ```env
-TURSO_DATABASE_URL="libsql://pega-aqui-tu-url-de-turso.turso.io"
-TURSO_AUTH_TOKEN="pega-aqui-tu-token-largo-de-turso"
+TURSO_DATABASE_URL="libsql://tu-url-de-turso.turso.io"
+TURSO_AUTH_TOKEN="tu-token-de-turso"
+APP_USERNAME="admin"
 APP_PASSWORD="admin"
+SESSION_SECRET="cambia-esta-cadena-por-una-larga-y-aleatoria"
 ```
-
-3. Guarda el archivo y ciérralo.
-   *(Nota: el archivo `.env` está protegido por `.gitignore`, así que nunca se subirá a GitHub si haces cambios).*
-
----
 
 ### Paso 4: Encender la web desde la Terminal (Mac y Windows)
+Abre una terminal dentro de la carpeta del proyecto y ejecuta:
 
-La **Terminal** es simplemente una ventanita donde escribes una orden de texto para arrancar la web.
-
-#### Cómo abrir la Terminal en tu carpeta:
-- **En Mac:**
-  1. Abre el **Finder** y busca tu carpeta del proyecto (`control-de-acceso-qr`).
-  2. Haz **clic derecho sobre la carpeta** → elige **Servicios** → **Nueva terminal en la carpeta** *(o abre la app "Terminal", escribe `cd ` con un espacio detrás, arrastra la carpeta dentro de la ventana y pulsa Enter)*.
-- **En Windows:**
-  1. Abre la carpeta del proyecto en el Explorador de archivos.
-  2. Haz clic en la barra blanca de arriba donde sale la ruta de la carpeta, borra lo que pone, escribe **`cmd`** y pulsa **Enter**.
-
-#### Los 2 únicos comandos que tienes que escribir:
-1. **Primera vez (descarga las piezas necesarias de la web):**
-   ```bash
-   npm install
-   ```
-   *(Espera ~30 segundos hasta que termine y vuelva a dejarte escribir).*
-
-2. **Para encender la aplicación siempre que quieras usarla:**
-   ```bash
-   npm run dev
-   ```
-
-Cuando arranque verás un recuadro colorido parecido a este:
-
-```text
-════════════════════════════════════════════════════════════════
-  Control de Acceso QR — Servidor HTTPS + Turso activo
-════════════════════════════════════════════════════════════════
-  PC (HTTPS):     https://localhost:3000
-  PC (HTTP):      http://localhost:3001 (sin aviso de certificado)
-  Móvil (Wi-Fi):  https://192.168.1.50:3000
-
-  Contraseña de acceso: variable APP_PASSWORD (por defecto: admin)
-════════════════════════════════════════════════════════════════
+```bash
+npm install
+npm run dev
 ```
 
-*(Para apagar el servidor cuando termines, simplemente cierra la ventana de la Terminal o pulsa `Ctrl + C`).*
-
----
+Al arrancar verás en pantalla:
+* **PC (HTTP sin aviso):** `http://localhost:3001`
+* **PC (HTTPS):** `https://localhost:3000`
+* **Móvil en la misma Wi-Fi (HTTPS para cámara):** `https://<TU-IP-LOCAL>:3000`
 
 ### Paso 5: Abrir la web en tu ordenador y en tu móvil por Wi-Fi
-
-- **En tu ordenador:** abre Chrome, Safari o Edge y escribe **`http://localhost:3001`**. ¡Ya puedes usarla!
-- **En tu móvil (para escanear con la cámara):**
-  1. Asegúrate de que el móvil está conectado al **mismo Wi-Fi** que tu ordenador.
-  2. Escribe en el navegador del móvil la dirección exacta que aparece junto a **`Móvil (Wi-Fi)`** en la Terminal (empieza por **`https://`** y termina en **`:3000`**, por ejemplo `https://192.168.1.50:3000`).
-  3. **Aviso de seguridad normal (solo la primera vez en local):** como el certificado de seguridad lo crea tu propio ordenador, el móvil preguntará si confías en la conexión:
-     - **En iPhone (Safari):** pulsa **Mostrar detalles** → **Visitar este sitio web**.
-     - **En Android (Chrome):** pulsa **Configuración avanzada** → **Continuar a 192.168...**.
-  4. ¡Listo! Con eso el navegador del móvil permite abrir la cámara sin ningún bloqueo.
-
-> 💡 **Importante:** si cambias de red Wi-Fi (por ejemplo, pasas del Wi-Fi de casa al del local del evento), tu ordenador tendrá una dirección IP nueva. Solo tienes que cerrar la Terminal y volver a ejecutar `npm run dev` para que te muestre la dirección nueva del móvil automáticamente.
+Abre `http://localhost:3001` en el ordenador o la URL `https://<TU-IP-LOCAL>:3000` desde cualquier móvil en el mismo Wi-Fi (aceptando el certificado autofirmado local la primera vez).
 
 ---
 
-# ❓ Parte 4: Dudas frecuentes y solución rápida de problemas
+# ❓ Parte 4: Verificación automática de seguridad y dudas frecuentes
 
-- **¿Pueden escanear varias personas con varios móviles a la vez en distintas puertas?**
-  ¡Sí! Como todos los móviles se conectan a la misma base de datos en Turso, si alguien entra por la Puerta 1, al segundo siguiente la Puerta 2 ya sabe que esa entrada está usada y la bloqueará si intentan pasarla otra vez.
+### Verificación automática de cumplimiento y seguridad
+El repositorio incluye una suite automatizada de 9 pruebas de seguridad y RGPD/LOPDGDD (escaneo de secretos en el bundle, anti-inyección Excel, cabeceras HTTP, consentimiento obligatorio y 14+, cifrado en reposo `AES-256-GCM`, anti-IDOR, exportación y borrado en cascada, y rate limiting):
 
-- **¿Qué pasa si escaneo una entrada dos veces sin querer?**
-  La segunda vez saldrá la pantalla naranja/roja de **ENTRADA YA UTILIZADA** indicando la hora original. Si fue un error y necesitas devolverla a pendiente, ve a la pestaña **Gestión y Excel**, busca a la persona y pulsa **Cambiar a NO**.
+```bash
+npm run build
+npm run verify:compliance
+```
 
-- **¿Por qué no suenan los pitidos en mi móvil al escanear?**
-  Comprueba que el móvil no tenga el interruptor físico de silencio activado (en iPhone) y pulsa una vez alguno de los botones de **Probar tonos de aviso** en la pestaña del escáner para activar el sonido del navegador.
+### Dudas frecuentes
 
-- **Al subir mi Excel me dice que faltan columnas, ¿qué hago?**
-  Pulsa el botón **Plantilla (.xlsx)** en la pestaña **Gestión y Excel**. Se descargará un archivo Excel de ejemplo perfecto; solo tienes que copiar tus nombres en ese archivo respetando los 7 títulos de la fila 1 (`Nombre`, `Apellidos`, `Email`, `Tipo_Entrada`, `Codigo_Unico`, `Ha_Entrado`, `Hora_Entrada`).
-
-- **¿Es obligatorio pagar algo en GitHub, Turso o Vercel?**
-  No. Los planes gratuitos de los tres servicios sobran con creces para gestionar eventos con miles de asistentes y escaneos.
+* **¿Pueden escanear varios móviles a la vez en distintas puertas?**
+  Sí. Todos comparten la misma base de datos Turso en tiempo real; además, si se cae internet en una puerta, la caché offline cifrada sigue validando y sincroniza automáticamente al reconectar detectando posibles conflictos.
+* **¿Qué pasa si un gestor autorizado deja de colaborar conmigo?**
+  Ve al panel de `admin` → **Cuentas de Gestores** y pulsa **Revocar**. Su sesión activa se invalida de inmediato y ya no podrá entrar ni hacer peticiones a la API.
+* **¿Qué hago si se escanea una entrada por error?**
+  Ve a **Gestión y Excel**, busca al asistente y pulsa **Cambiar a NO**.
+* **¿Por qué no suenan los pitidos o la vibración en mi móvil?**
+  Comprueba que el móvil no esté en silencio y pulsa uno de los botones de **Probar sonido + vibración** en el escáner para desbloquear el audio del navegador *(nota: iOS Safari no soporta la API web `navigator.vibrate`, por lo que en iPhone funcionarán los sonidos y alertas visuales)*.
 
 ---
 
-## 🤝 Comparte y contribuye
+## 🤝 Comparte y licencia
 
-Este proyecto es **software libre bajo licencia MIT** ([ver LICENSE](LICENSE)): puedes usarlo, copiarlo y adaptarlo libremente para tus eventos, asociaciones, colegios o grupos.
+Distribuido bajo licencia libre **MIT** ([LICENSE](LICENSE)) · Atribución de dependencias en [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
-- ⭐ Si te ayuda a organizar tus eventos, **deja una estrella en GitHub** para darle visibilidad.
-- 📣 Compártelo con otros organizadores que necesiten un control de entradas QR gratuito y sin complicaciones.
-- 💡 Si encuentras un error o quieres proponer una mejora, puedes abrir un *Issue* en este repositorio.
+* ⭐ Si te ayuda a organizar tus eventos, **deja una estrella en GitHub**.
+* 💡 Si encuentras un error o quieres proponer mejoras, abre un *Issue* en el repositorio.
