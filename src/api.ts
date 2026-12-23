@@ -1,6 +1,8 @@
 import type {
   AttendeesResponse,
   AuthState,
+  BlacklistEntry,
+  BlacklistFieldType,
   CustomTag,
   EventItem,
   EventSettings,
@@ -13,6 +15,7 @@ import type {
   Stats,
   Attendee,
   TagTone,
+  TimeWindowRule,
   UploadResponse,
   UserTicketsResponse,
 } from './types';
@@ -548,6 +551,119 @@ export async function toggleAttendee(
       credentials: 'same-origin',
     }
   );
+  return handleJson(res);
+}
+
+export async function setAttendeeRevoked(
+  slug: string,
+  id: number,
+  revoked: boolean,
+  reason = ''
+): Promise<{ ok: boolean; attendee: Attendee; stats: Stats }> {
+  const res = await fetch(
+    `/api/events/${encodeURIComponent(slug)}/attendees/${id}/revoke`,
+    {
+      method: 'PATCH',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ revoked, reason }),
+    }
+  );
+  return handleJson(res);
+}
+
+// --- LISTA NEGRA (GLOBAL Y POR EVENTO) ---
+
+export async function fetchGlobalBlacklist(): Promise<{ entries: BlacklistEntry[] }> {
+  const res = await fetch('/api/blacklist', { credentials: 'same-origin' });
+  return handleJson(res);
+}
+
+export async function addGlobalBlacklistEntry(payload: {
+  field_type: BlacklistFieldType;
+  value: string;
+  reason: string;
+}): Promise<{ ok: boolean; entry: BlacklistEntry }> {
+  const res = await fetch('/api/blacklist', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return handleJson(res);
+}
+
+export async function deleteGlobalBlacklistEntry(id: number): Promise<{ ok: boolean }> {
+  const res = await fetch(`/api/blacklist/${id}`, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+  });
+  return handleJson(res);
+}
+
+export async function fetchEventBlacklist(slug: string): Promise<{ entries: BlacklistEntry[] }> {
+  const res = await fetch(`/api/events/${encodeURIComponent(slug)}/blacklist`, {
+    credentials: 'same-origin',
+  });
+  return handleJson(res);
+}
+
+export async function addEventBlacklistEntry(
+  slug: string,
+  payload: { field_type: BlacklistFieldType; value: string; reason: string }
+): Promise<{ ok: boolean; entry: BlacklistEntry }> {
+  const res = await fetch(`/api/events/${encodeURIComponent(slug)}/blacklist`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return handleJson(res);
+}
+
+export async function deleteEventBlacklistEntry(
+  slug: string,
+  id: number
+): Promise<{ ok: boolean }> {
+  const res = await fetch(`/api/events/${encodeURIComponent(slug)}/blacklist/${id}`, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+  });
+  return handleJson(res);
+}
+
+// --- FRANJAS HORARIAS ---
+
+export async function fetchTimeWindowRules(
+  slug: string
+): Promise<{ rules: TimeWindowRule[] }> {
+  const res = await fetch(`/api/events/${encodeURIComponent(slug)}/time-windows`, {
+    credentials: 'same-origin',
+  });
+  return handleJson(res);
+}
+
+export async function saveTimeWindowRule(
+  slug: string,
+  payload: { nombre: string; hora_inicio: string; hora_limite: string }
+): Promise<{ ok: boolean; rule: TimeWindowRule }> {
+  const res = await fetch(`/api/events/${encodeURIComponent(slug)}/time-windows`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return handleJson(res);
+}
+
+export async function deleteTimeWindowRule(
+  slug: string,
+  id: number
+): Promise<{ ok: boolean }> {
+  const res = await fetch(`/api/events/${encodeURIComponent(slug)}/time-windows/${id}`, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+  });
   return handleJson(res);
 }
 

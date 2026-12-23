@@ -69,6 +69,13 @@
   }
 }
 
+/* Mitigación contra capturas/impresión en pases digitales de asistentes */
+.anti-screenshot-pass {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 /* Tamaño físico mínimo garantizado de 3.4cm x 3.4cm para el QR en las tarjetas */
 .ticket-qr-img {
   width: 3.4cm;
@@ -95,7 +102,8 @@
     print-color-adjust: exact !important;
   }
 
-  .no-print {
+  .no-print,
+  .anti-screenshot-pass {
     display: none !important;
   }
 

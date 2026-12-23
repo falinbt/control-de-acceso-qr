@@ -301,7 +301,11 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
       else playSuccessBeep(true);
     } else if (status === 'INSPECT') {
       if (sound) playInspectBeep(haptics);
-    } else if (status === 'ALREADY_USED' || status === 'ANTI_PASSBACK') {
+    } else if (
+      status === 'ALREADY_USED' ||
+      status === 'ANTI_PASSBACK' ||
+      status === 'OUT_OF_TIME_WINDOW'
+    ) {
       if (sound) playDuplicateWarningBeep(haptics);
     } else {
       if (sound) playErrorBeep(haptics);
@@ -606,7 +610,7 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
       ? 'border-[#15803D] bg-[#16A34A] text-white'
       : lastResult?.status === 'INSPECT'
         ? 'border-[#002B75] bg-[#003DA5] text-white'
-        : lastResult?.status === 'ANTI_PASSBACK'
+        : lastResult?.status === 'ANTI_PASSBACK' || lastResult?.status === 'OUT_OF_TIME_WINDOW'
           ? 'border-[#B45309] bg-[#D97706] text-white'
           : 'border-[#B91C1C] bg-[#DC2626] text-white';
 
@@ -917,6 +921,60 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
                   Motivo: {lastResult.attendee.revoked_reason}
                 </p>
               )}
+            </div>
+          )}
+
+          {lastResult.status === 'BLACKLISTED' && lastResult.attendee && (
+            <div className="space-y-2.5 text-center">
+              <div className="flex items-center justify-center gap-2.5">
+                <ShieldAlert className="h-10 w-10 shrink-0" />
+                <h2 className="text-2xl font-black tracking-wide uppercase sm:text-3xl">
+                  ACCESO DENEGADO · LISTA NEGRA
+                </h2>
+              </div>
+              <p className="text-2xl font-extrabold">
+                {lastResult.attendee.nombre} {lastResult.attendee.apellidos}
+              </p>
+              <div className="mx-auto max-w-md rounded-2xl bg-black/25 px-4 py-2.5 text-sm font-bold">
+                <p>
+                  Coincidencia bloqueada por{' '}
+                  <span className="uppercase underline">
+                    {lastResult.blacklist_match?.field_type || 'registro'}
+                  </span>
+                </p>
+                {lastResult.blacklist_match?.reason && (
+                  <p className="mt-1 text-xs font-medium text-white/90">
+                    Motivo: {lastResult.blacklist_match.reason}
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {lastResult.status === 'OUT_OF_TIME_WINDOW' && lastResult.attendee && (
+            <div className="space-y-2.5 text-center">
+              <div className="flex items-center justify-center gap-2.5">
+                <Clock className="h-10 w-10 shrink-0" />
+                <h2 className="text-2xl font-black tracking-wide uppercase sm:text-3xl">
+                  FUERA DE FRANJA HORARIA
+                </h2>
+              </div>
+              <p className="text-2xl font-extrabold">
+                {lastResult.attendee.nombre} {lastResult.attendee.apellidos}
+              </p>
+              <div className="mx-auto max-w-md rounded-2xl bg-black/25 px-4 py-3 text-sm font-bold">
+                <p>
+                  Modalidad <span className="underline">{lastResult.attendee.tipo_entrada}</span>:{' '}
+                  {lastResult.time_window?.hora_inicio && lastResult.time_window?.hora_limite
+                    ? `válida solo entre las ${lastResult.time_window.hora_inicio} y las ${lastResult.time_window.hora_limite}`
+                    : lastResult.time_window?.hora_limite
+                      ? `válida solo hasta las ${lastResult.time_window.hora_limite}`
+                      : `válida a partir de las ${lastResult.time_window?.hora_inicio}`}
+                </p>
+                <p className="mt-1 font-mono text-xs text-white/90">
+                  Hora actual: {lastResult.time_window?.current_time}
+                </p>
+              </div>
             </div>
           )}
 
@@ -1323,20 +1381,28 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
                     </span>
                   )}
                   {(item.result.status === 'ALREADY_USED' ||
-                    item.result.status === 'ANTI_PASSBACK') && (
+                    item.result.status === 'ANTI_PASSBACK' ||
+                    item.result.status === 'OUT_OF_TIME_WINDOW') && (
                     <span className="rounded-full bg-sem-warn/15 px-2.5 py-0.5 text-xs font-extrabold text-sem-warn">
-                      {item.result.status === 'ANTI_PASSBACK' ? 'ANTI-PASSBACK' : 'DUPLICADO'}
+                      {item.result.status === 'ANTI_PASSBACK'
+                        ? 'ANTI-PASSBACK'
+                        : item.result.status === 'OUT_OF_TIME_WINDOW'
+                          ? 'FUERA HORARIO'
+                          : 'DUPLICADO'}
                     </span>
                   )}
                   {(item.result.status === 'NOT_FOUND' ||
                     item.result.status === 'INVALID_SIGNATURE' ||
-                    item.result.status === 'REVOKED') && (
+                    item.result.status === 'REVOKED' ||
+                    item.result.status === 'BLACKLISTED') && (
                     <span className="rounded-full bg-sem-invalid/15 px-2.5 py-0.5 text-xs font-extrabold text-sem-invalid">
                       {item.result.status === 'INVALID_SIGNATURE'
                         ? 'FIRMA INVÁLIDA'
                         : item.result.status === 'REVOKED'
                           ? 'ANULADA'
-                          : 'NO VÁLIDO'}
+                          : item.result.status === 'BLACKLISTED'
+                            ? 'LISTA NEGRA'
+                            : 'NO VÁLIDO'}
                     </span>
                   )}
                   <span className="font-semibold text-ink">

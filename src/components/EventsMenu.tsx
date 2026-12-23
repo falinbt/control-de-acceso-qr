@@ -38,6 +38,7 @@ import { BrandLogo, DEFAULT_LOGO_URL } from './BrandLogo';
 import { BrandingSection } from './BrandingSection';
 import { ManagersSection } from './ManagersSection';
 import { TagsManagerSection } from './TagsManagerSection';
+import { BlacklistSection } from './BlacklistSection';
 import { ChangePasswordModal } from './ChangePasswordModal';
 import { ThemeToggle } from './ThemeToggle';
 import { LegalFooter } from './LegalFooter';
@@ -702,6 +703,9 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
 
         {/* Etiquetas personalizadas permanentes (propias de admin o del gestor) */}
         <TagsManagerSection tags={customTags} onTagsChanged={onTagsChanged} />
+
+        {/* Lista negra global de tu organización (antifraude) */}
+        <BlacklistSection />
 
         {/* Personalización de marca (global para admin, o propia de la empresa del gestor) */}
         <BrandingSection

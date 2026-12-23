@@ -17,16 +17,21 @@ import {
   Tag,
   ShieldAlert,
   Save,
+  Ban,
+  Undo2,
 } from 'lucide-react';
 import type { Attendee, CustomTag, EventItem, Stats, StatusFilter } from '../types';
 import {
   uploadExcelFile,
   createAttendee,
   toggleAttendee,
+  setAttendeeRevoked,
   clearAttendees,
   updateEvent,
 } from '../api';
 import { getTagToneClasses, TagsManagerSection } from './TagsManagerSection';
+import { BlacklistSection } from './BlacklistSection';
+import { TimeWindowSection } from './TimeWindowSection';
 
 interface GestionTabProps {
   eventSlug: string;
@@ -72,10 +77,14 @@ export const GestionTab: React.FC<GestionTabProps> = ({
     message: string;
   } | null>(null);
   const [togglingId, setTogglingId] = useState<number | null>(null);
+  const [revokingId, setRevokingId] = useState<number | null>(null);
+  const [revokeTarget, setRevokeTarget] = useState<Attendee | null>(null);
+  const [revokeReason, setRevokeReason] = useState('');
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [showClearModal, setShowClearModal] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [showTagsManager, setShowTagsManager] = useState(false);
+  const [showAntifraudPanel, setShowAntifraudPanel] = useState(false);
 
   // Control Anti-passback configurable por evento
   const [antiPassbackValue, setAntiPassbackValue] = useState<string>(
@@ -158,9 +167,13 @@ export const GestionTab: React.FC<GestionTabProps> = ({
         result.generatedCodes > 0
           ? ` Se generaron automáticamente ${result.generatedCodes} código(s) único(s) firmados con ES256.`
           : '';
+      const blMsg =
+        result.blockedBlacklist && result.blockedBlacklist.length > 0
+          ? ` ⚠️ ${result.blockedBlacklist.length} fila(s) bloqueada(s) por lista negra.`
+          : '';
       setFeedback({
         type: 'success',
-        message: `Excel procesado correctamente: ${result.processed} fila(s) importadas (${result.inserted} nuevas, ${result.updated} actualizadas).${genMsg}`,
+        message: `Excel procesado correctamente: ${result.processed} fila(s) importadas (${result.inserted} nuevas, ${result.updated} actualizadas).${genMsg}${blMsg}`,
       });
       await onDataChanged();
     } catch (err) {
@@ -205,6 +218,24 @@ export const GestionTab: React.FC<GestionTabProps> = ({
       });
     } finally {
       setTogglingId(null);
+    }
+  }
+
+  async function handleRevokeAction(attendee: Attendee, revoke: boolean, reason = '') {
+    setRevokingId(attendee.id);
+    setFeedback(null);
+    try {
+      await setAttendeeRevoked(eventSlug, attendee.id, revoke, reason);
+      setRevokeTarget(null);
+      setRevokeReason('');
+      await onDataChanged();
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'No se pudo actualizar la anulación.',
+      });
+    } finally {
+      setRevokingId(null);
     }
   }
 
@@ -375,8 +406,23 @@ export const GestionTab: React.FC<GestionTabProps> = ({
               </>
             )}
           </button>
+          <button
+            type="button"
+            onClick={() => setShowAntifraudPanel((p) => !p)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-brand-accent/30 bg-brand-soft px-3.5 py-2 text-xs font-bold text-brand-accent hover:opacity-90"
+          >
+            <Ban className="h-3.5 w-3.5" />
+            {showAntifraudPanel ? 'Ocultar reglas antifraude' : 'Lista negra y Franjas horarias'}
+          </button>
         </div>
       </section>
+
+      {showAntifraudPanel && (
+        <div className="space-y-4">
+          <TimeWindowSection eventSlug={eventSlug} />
+          <BlacklistSection eventSlug={eventSlug} />
+        </div>
+      )}
 
       {/* Zona de carga y exportación Excel */}
       <section className="rounded-2xl border border-line bg-surface p-5 sm:p-6">
@@ -879,12 +925,24 @@ export const GestionTab: React.FC<GestionTabProps> = ({
               <tbody className="divide-y divide-line">
                 {attendees.map((a) => {
                   const hasEntered = a.ha_entrado === 'SÍ';
-                  const isBusy = togglingId === a.id;
+                  const isRevoked = Boolean(a.revoked);
+                  const isBusy = togglingId === a.id || revokingId === a.id;
                   const tags = a.etiquetas || [];
                   return (
-                    <tr key={a.id} className="transition hover:bg-brand-soft/40">
+                    <tr
+                      key={a.id}
+                      className={`transition hover:bg-brand-soft/40 ${isRevoked ? 'opacity-70' : ''}`}
+                    >
                       <td className="px-4 py-3.5 font-semibold text-ink">
-                        {a.nombre} {a.apellidos}
+                        <div className={isRevoked ? 'line-through' : ''}>
+                          {a.nombre} {a.apellidos}
+                        </div>
+                        {isRevoked && (
+                          <span className="mt-0.5 inline-flex items-center gap-1 rounded bg-sem-invalid/15 px-1.5 py-0.5 text-[10px] font-extrabold text-sem-invalid uppercase">
+                            <Ban className="h-3 w-3" />
+                            Anulada{a.revoked_reason ? `: ${a.revoked_reason}` : ''}
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-3.5 text-muted">
                         <div>{a.email || '—'}</div>
@@ -929,33 +987,68 @@ export const GestionTab: React.FC<GestionTabProps> = ({
                         </div>
                       </td>
                       <td className="px-4 py-3.5 text-center">
-                        <span
-                          className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-extrabold ${
-                            hasEntered
-                              ? 'bg-sem-valid/15 text-sem-valid'
-                              : 'border border-line bg-bg text-muted'
-                          }`}
-                        >
-                          {hasEntered ? 'SÍ' : 'NO'}
-                        </span>
+                        {isRevoked ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-sem-invalid/15 px-3 py-1 text-xs font-extrabold text-sem-invalid">
+                            ANULADA
+                          </span>
+                        ) : (
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-extrabold ${
+                              hasEntered
+                                ? 'bg-sem-valid/15 text-sem-valid'
+                                : 'border border-line bg-bg text-muted'
+                            }`}
+                          >
+                            {hasEntered ? 'SÍ' : 'NO'}
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-3.5 font-mono text-xs font-semibold text-muted">
                         {a.hora_entrada || '—'}
                       </td>
                       <td className="px-4 py-3.5 text-right">
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => handleToggle(a)}
-                          className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition active:scale-[0.98] disabled:opacity-50 ${
-                            hasEntered
-                              ? 'border-sem-warn/40 bg-sem-warn/10 text-sem-warn hover:bg-sem-warn/20'
-                              : 'border-sem-valid/40 bg-sem-valid/10 text-sem-valid hover:bg-sem-valid/20'
-                          }`}
-                        >
-                          <RotateCcw className="h-3.5 w-3.5" />
-                          {hasEntered ? 'Cambiar a NO' : 'Marcar SÍ'}
-                        </button>
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={isBusy || isRevoked}
+                            onClick={() => handleToggle(a)}
+                            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition active:scale-[0.98] disabled:opacity-45 ${
+                              hasEntered
+                                ? 'border-sem-warn/40 bg-sem-warn/10 text-sem-warn hover:bg-sem-warn/20'
+                                : 'border-sem-valid/40 bg-sem-valid/10 text-sem-valid hover:bg-sem-valid/20'
+                            }`}
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            {hasEntered ? 'Cambiar a NO' : 'Marcar SÍ'}
+                          </button>
+
+                          {isRevoked ? (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleRevokeAction(a, false)}
+                              title="Reactivar entrada anulada"
+                              className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-line bg-bg px-2.5 py-1.5 text-xs font-semibold text-ink hover:bg-brand-soft disabled:opacity-45"
+                            >
+                              <Undo2 className="h-3.5 w-3.5 text-brand-accent" />
+                              Restaurar
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => {
+                                setRevokeTarget(a);
+                                setRevokeReason('');
+                              }}
+                              title="Anular entrada instantáneamente (robo, pérdida o incidencia)"
+                              className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-sem-invalid/35 bg-sem-invalid/10 px-2.5 py-1.5 text-xs font-semibold text-sem-invalid hover:bg-sem-invalid/20 disabled:opacity-45"
+                            >
+                              <Ban className="h-3.5 w-3.5" />
+                              Anular
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -965,6 +1058,65 @@ export const GestionTab: React.FC<GestionTabProps> = ({
           )}
         </div>
       </section>
+
+      {/* Modal de confirmación para anular una entrada al instante */}
+      {revokeTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-line bg-surface p-6 shadow-2xl">
+            <div className="flex items-start gap-3.5">
+              <div className="rounded-xl bg-sem-invalid/15 p-2.5 text-sem-invalid">
+                <Ban className="h-6 w-6" />
+              </div>
+              <div className="flex-1">
+                <h3 className="text-lg font-bold text-ink">
+                  Anular entrada de {revokeTarget.nombre} {revokeTarget.apellidos}
+                </h3>
+                <p className="mt-1 text-sm text-muted">
+                  El código <strong className="font-mono text-ink">{revokeTarget.codigo_unico}</strong>{' '}
+                  quedará invalidado al instante online y bloqueado en la siguiente sincronización
+                  offline.
+                </p>
+                <div className="mt-3">
+                  <label className="mb-1 block text-xs font-semibold text-muted">
+                    Motivo (opcional, ej. robo, pérdida o incidencia)
+                  </label>
+                  <input
+                    type="text"
+                    value={revokeReason}
+                    onChange={(e) => setRevokeReason(e.target.value)}
+                    placeholder="Ej. Entrada extraviada / reemitida"
+                    className="w-full rounded-xl border border-line bg-bg px-3.5 py-2 text-sm text-ink focus:border-brand-accent focus:outline-none"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-6 flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end">
+              <button
+                type="button"
+                disabled={revokingId === revokeTarget.id}
+                onClick={() => setRevokeTarget(null)}
+                className="rounded-xl border border-line bg-bg px-4 py-2.5 text-sm font-semibold text-ink hover:bg-brand-soft"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={revokingId === revokeTarget.id}
+                onClick={() => void handleRevokeAction(revokeTarget, true, revokeReason)}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-sem-invalid px-4 py-2.5 text-sm font-bold text-white hover:opacity-90 disabled:opacity-60"
+              >
+                <Ban className="h-4 w-4" />
+                {revokingId === revokeTarget.id ? 'Anulando...' : 'Confirmar anulación'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal de confirmación para reiniciar/limpiar lista */}
       {showClearModal && (

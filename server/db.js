@@ -1483,6 +1483,372 @@ export async function deleteEventBySlug(slug) {
   return true;
 }
 
+const VALID_BLACKLIST_FIELDS = new Set(['email', 'telefono', 'dni']);
+
+export function normalizeBlacklistValue(fieldType, raw) {
+  const clean = String(raw ?? '').trim();
+  if (!clean) return '';
+  if (fieldType === 'email') return clean.toLowerCase();
+  if (fieldType === 'telefono') return clean.replace(/[^\d]/g, '');
+  if (fieldType === 'dni') return clean.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return clean.toLowerCase();
+}
+
+export function hashBlacklistEntry(fieldType, normalizedValue) {
+  return crypto
+    .createHash('sha256')
+    .update(`bl-v1:${fieldType}:${normalizedValue}`)
+    .digest('hex');
+}
+
+export function isValidHHMM(raw) {
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test(String(raw ?? '').trim());
+}
+
+function hhmmToMinutes(hhmm) {
+  const [h, m] = String(hhmm).split(':').map(Number);
+  return h * 60 + m;
+}
+
+export function getCurrentHHMM(date = new Date()) {
+  try {
+    const formatted = new Intl.DateTimeFormat('es-ES', {
+      timeZone: APP_TIMEZONE,
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(date);
+    const match = formatted.match(/(\d{2}):(\d{2})/);
+    if (match) return `${match[1]}:${match[2]}`;
+  } catch {
+    // fallback
+  }
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+}
+
+/**
+ * Evalúa si la hora actual (HH:MM) está dentro de la franja [horaInicio, horaLimite].
+ * Soporta franjas nocturnas que cruzan medianoche (ej. 22:00 a 01:00 o "solo hasta la 01:00").
+ */
+export function evaluateTimeWindow(horaInicioRaw = '', horaLimiteRaw = '', currentHHMM = getCurrentHHMM()) {
+  const horaInicio = isValidHHMM(horaInicioRaw) ? String(horaInicioRaw).trim() : '';
+  const horaLimite = isValidHHMM(horaLimiteRaw) ? String(horaLimiteRaw).trim() : '';
+  if (!horaInicio && !horaLimite) {
+    return { allowed: true, hora_inicio: '', hora_limite: '', current_time: currentHHMM };
+  }
+
+  const nowMin = hhmmToMinutes(currentHHMM);
+  let allowed = true;
+
+  if (horaInicio && horaLimite) {
+    const startMin = hhmmToMinutes(horaInicio);
+    const endMin = hhmmToMinutes(horaLimite);
+    if (startMin <= endMin) {
+      allowed = nowMin >= startMin && nowMin <= endMin;
+    } else {
+      // Franja nocturna (ej. 22:00 -> 02:00)
+      allowed = nowMin >= startMin || nowMin <= endMin;
+    }
+  } else if (horaInicio) {
+    allowed = nowMin >= hhmmToMinutes(horaInicio);
+  } else if (horaLimite) {
+    const endMin = hhmmToMinutes(horaLimite);
+    // Si el límite es de madrugada (< 06:00, ej. 01:00), la noche previa (18:00-23:59) también es válida
+    if (endMin < 360) {
+      allowed = nowMin <= endMin || nowMin >= 18 * 60;
+    } else {
+      allowed = nowMin <= endMin;
+    }
+  }
+
+  return {
+    allowed,
+    hora_inicio: horaInicio,
+    hora_limite: horaLimite,
+    current_time: currentHHMM,
+  };
+}
+
+// --- LISTA NEGRA (BLACKLIST GLOBAL Y POR EVENTO) ---
+
+export async function listBlacklistEntries({ ownerManagerId = null, eventId = null, isAdmin = false } = {}) {
+  await ensureSchema();
+  const db = getDb();
+
+  let res;
+  if (eventId !== null && eventId !== undefined) {
+    const evRes = await db.execute({
+      sql: `SELECT owner_manager_id FROM events WHERE id = ? LIMIT 1`,
+      args: [Number(eventId)],
+    });
+    const evOwner = evRes.rows[0]?.owner_manager_id ?? null;
+    if (evOwner !== null && evOwner !== undefined) {
+      res = await db.execute({
+        sql: `SELECT id, owner_manager_id, event_id, field_type, normalized_value, reason, created_at
+              FROM blacklist_entries
+              WHERE event_id = ? OR (event_id IS NULL AND (owner_manager_id IS NULL OR owner_manager_id = ?))
+              ORDER BY event_id DESC, id DESC`,
+        args: [Number(eventId), Number(evOwner)],
+      });
+    } else {
+      res = await db.execute({
+        sql: `SELECT id, owner_manager_id, event_id, field_type, normalized_value, reason, created_at
+              FROM blacklist_entries
+              WHERE event_id = ? OR (event_id IS NULL AND owner_manager_id IS NULL)
+              ORDER BY event_id DESC, id DESC`,
+        args: [Number(eventId)],
+      });
+    }
+  } else if (isAdmin) {
+    res = await db.execute(
+      `SELECT id, owner_manager_id, event_id, field_type, normalized_value, reason, created_at
+       FROM blacklist_entries
+       WHERE event_id IS NULL AND owner_manager_id IS NULL
+       ORDER BY id DESC`
+    );
+  } else {
+    res = await db.execute({
+      sql: `SELECT id, owner_manager_id, event_id, field_type, normalized_value, reason, created_at
+            FROM blacklist_entries
+            WHERE event_id IS NULL AND owner_manager_id = ?
+            ORDER BY id DESC`,
+      args: [Number(ownerManagerId)],
+    });
+  }
+
+  return res.rows.map((r) => ({
+    id: Number(r.id),
+    owner_manager_id:
+      r.owner_manager_id !== null && r.owner_manager_id !== undefined
+        ? Number(r.owner_manager_id)
+        : null,
+    event_id:
+      r.event_id !== null && r.event_id !== undefined ? Number(r.event_id) : null,
+    field_type: String(r.field_type ?? ''),
+    normalized_value: String(r.normalized_value ?? ''),
+    reason: String(r.reason ?? ''),
+    created_at: String(r.created_at ?? ''),
+  }));
+}
+
+export async function addBlacklistEntry({
+  ownerManagerId = null,
+  eventId = null,
+  field_type = 'email',
+  value = '',
+  reason = '',
+}) {
+  await ensureSchema();
+  const db = getDb();
+  const fieldType = String(field_type ?? '').trim().toLowerCase();
+  if (!VALID_BLACKLIST_FIELDS.has(fieldType)) {
+    throw new Error('Tipo de campo no válido. Usa email, telefono o dni.');
+  }
+
+  const normalized = normalizeBlacklistValue(fieldType, value);
+  if (!normalized) {
+    throw new Error('Introduce un valor válido para añadir a la lista negra.');
+  }
+  if (fieldType === 'email' && !isValidEmail(normalized)) {
+    throw new Error('Introduce un correo electrónico válido.');
+  }
+  if (fieldType === 'telefono' && normalized.length < 6) {
+    throw new Error('Introduce un teléfono válido (al menos 6 dígitos).');
+  }
+  if (fieldType === 'dni' && normalized.length < 5) {
+    throw new Error('Introduce un DNI/documento válido (al menos 5 caracteres).');
+  }
+
+  const cleanReason = String(reason ?? '').trim().slice(0, 200);
+  const ownerId =
+    ownerManagerId !== null && ownerManagerId !== undefined ? Number(ownerManagerId) : null;
+  const evId = eventId !== null && eventId !== undefined ? Number(eventId) : null;
+
+  const existing = await db.execute({
+    sql: `SELECT id FROM blacklist_entries
+          WHERE field_type = ? AND normalized_value = ?
+            AND ((event_id IS NULL AND ? IS NULL) OR event_id = ?)
+            AND ((owner_manager_id IS NULL AND ? IS NULL) OR owner_manager_id = ?)
+          LIMIT 1`,
+    args: [fieldType, normalized, evId, evId, ownerId, ownerId],
+  });
+  if (existing.rows.length > 0) {
+    throw new Error(`Ese ${fieldType} ("${normalized}") ya está en la lista negra.`);
+  }
+
+  const res = await db.execute({
+    sql: `INSERT INTO blacklist_entries (owner_manager_id, event_id, field_type, normalized_value, reason)
+          VALUES (?, ?, ?, ?, ?)`,
+    args: [ownerId, evId, fieldType, normalized, cleanReason],
+  });
+
+  return {
+    id: Number(res.lastInsertRowid),
+    owner_manager_id: ownerId,
+    event_id: evId,
+    field_type: fieldType,
+    normalized_value: normalized,
+    reason: cleanReason,
+  };
+}
+
+export async function deleteBlacklistEntry(id, { ownerManagerId = null, isAdmin = false } = {}) {
+  await ensureSchema();
+  const db = getDb();
+  const bid = Number(id);
+  if (!Number.isInteger(bid)) return false;
+
+  const res = await db.execute({
+    sql: `SELECT id, owner_manager_id, event_id FROM blacklist_entries WHERE id = ? LIMIT 1`,
+    args: [bid],
+  });
+  const row = res.rows[0];
+  if (!row) return false;
+
+  if (!isAdmin) {
+    const entryOwner =
+      row.owner_manager_id !== null && row.owner_manager_id !== undefined
+        ? Number(row.owner_manager_id)
+        : null;
+    if (entryOwner !== Number(ownerManagerId)) {
+      throw new Error('No tienes permiso para eliminar este bloqueo de lista negra.');
+    }
+  }
+
+  await db.execute({ sql: `DELETE FROM blacklist_entries WHERE id = ?`, args: [bid] });
+  return true;
+}
+
+export async function findBlacklistMatchForEvent(eventId, { email = '', telefono = '', dni = '' } = {}) {
+  await ensureSchema();
+  const entries = await listBlacklistEntries({ eventId: Number(eventId) });
+  if (entries.length === 0) return null;
+
+  const normEmail = normalizeBlacklistValue('email', email);
+  const normTel = normalizeBlacklistValue('telefono', telefono);
+  const normDni = normalizeBlacklistValue('dni', dni);
+
+  for (const e of entries) {
+    if (e.field_type === 'email' && normEmail && e.normalized_value === normEmail) {
+      return {
+        field_type: 'email',
+        value: normEmail,
+        reason: e.reason,
+        scope: e.event_id ? 'event' : 'global',
+      };
+    }
+    if (e.field_type === 'telefono' && normTel && e.normalized_value === normTel) {
+      return {
+        field_type: 'telefono',
+        value: normTel,
+        reason: e.reason,
+        scope: e.event_id ? 'event' : 'global',
+      };
+    }
+    if (e.field_type === 'dni' && normDni && e.normalized_value === normDni) {
+      return {
+        field_type: 'dni',
+        value: normDni,
+        reason: e.reason,
+        scope: e.event_id ? 'event' : 'global',
+      };
+    }
+  }
+  return null;
+}
+
+// --- REGLAS DE FRANJA HORARIA POR MODALIDAD / TIPO DE ENTRADA ---
+
+export async function listTimeWindowRules(eventId) {
+  await ensureSchema();
+  const db = getDb();
+  const res = await db.execute({
+    sql: `SELECT id, event_id, nombre, hora_inicio, hora_limite, activa
+          FROM ticket_modalities
+          WHERE event_id = ?
+          ORDER BY id ASC`,
+    args: [Number(eventId)],
+  });
+  return res.rows.map((r) => ({
+    id: Number(r.id),
+    event_id: Number(r.event_id),
+    nombre: String(r.nombre ?? ''),
+    hora_inicio: String(r.hora_inicio ?? ''),
+    hora_limite: String(r.hora_limite ?? ''),
+    activa: Number(r.activa ?? 1) === 1,
+  }));
+}
+
+export async function upsertTimeWindowRule(eventId, { nombre = '', hora_inicio = '', hora_limite = '' }) {
+  await ensureSchema();
+  const db = getDb();
+  const eid = Number(eventId);
+  const cleanNombre = String(nombre ?? '').trim();
+  const cleanInicio = String(hora_inicio ?? '').trim();
+  const cleanLimite = String(hora_limite ?? '').trim();
+
+  if (!cleanNombre) {
+    throw new Error('Indica el tipo de entrada (o "*" para todas las entradas del evento).');
+  }
+  if (!cleanInicio && !cleanLimite) {
+    throw new Error('Define al menos una hora de inicio o una hora límite (formato HH:MM).');
+  }
+  if (cleanInicio && !isValidHHMM(cleanInicio)) {
+    throw new Error('La hora de inicio debe tener formato HH:MM (ej. 18:00).');
+  }
+  if (cleanLimite && !isValidHHMM(cleanLimite)) {
+    throw new Error('La hora límite debe tener formato HH:MM (ej. 01:00).');
+  }
+
+  const existing = await db.execute({
+    sql: `SELECT id FROM ticket_modalities WHERE event_id = ? AND LOWER(TRIM(nombre)) = LOWER(TRIM(?)) LIMIT 1`,
+    args: [eid, cleanNombre],
+  });
+
+  if (existing.rows.length > 0) {
+    const id = Number(existing.rows[0].id);
+    await db.execute({
+      sql: `UPDATE ticket_modalities SET hora_inicio = ?, hora_limite = ?, activa = 1 WHERE id = ?`,
+      args: [cleanInicio, cleanLimite, id],
+    });
+    return { id, event_id: eid, nombre: cleanNombre, hora_inicio: cleanInicio, hora_limite: cleanLimite, activa: true };
+  }
+
+  const ins = await db.execute({
+    sql: `INSERT INTO ticket_modalities (event_id, nombre, hora_inicio, hora_limite, activa)
+          VALUES (?, ?, ?, ?, 1)`,
+    args: [eid, cleanNombre, cleanInicio, cleanLimite],
+  });
+  return {
+    id: Number(ins.lastInsertRowid),
+    event_id: eid,
+    nombre: cleanNombre,
+    hora_inicio: cleanInicio,
+    hora_limite: cleanLimite,
+    activa: true,
+  };
+}
+
+export async function deleteTimeWindowRule(eventId, ruleId) {
+  await ensureSchema();
+  const db = getDb();
+  const res = await db.execute({
+    sql: `DELETE FROM ticket_modalities WHERE id = ? AND event_id = ?`,
+    args: [Number(ruleId), Number(eventId)],
+  });
+  return res.rowsAffected > 0;
+}
+
+export function resolveTimeWindowRuleForAttendee(rules, tipoEntrada) {
+  if (!Array.isArray(rules) || rules.length === 0) return null;
+  const activeRules = rules.filter((r) => r.activa !== false && (r.hora_inicio || r.hora_limite));
+  const target = String(tipoEntrada ?? '').trim().toLowerCase();
+  const exact = activeRules.find((r) => r.nombre.trim().toLowerCase() === target);
+  if (exact) return exact;
+  const wildcard = activeRules.find((r) => r.nombre.trim() === '*' || r.nombre.trim().toLowerCase() === 'todas');
+  return wildcard || null;
+}
+
 // --- ASISTENTES POR EVENTO ---
 
 const ATTENDEE_SELECT_COLS = `
@@ -1498,7 +1864,8 @@ export async function getStats(eventId) {
     sql: `SELECT
       COUNT(*) AS total,
       COALESCE(SUM(CASE WHEN ha_entrado = 'SÍ' THEN 1 ELSE 0 END), 0) AS entered,
-      COALESCE(SUM(CASE WHEN ha_entrado != 'SÍ' THEN 1 ELSE 0 END), 0) AS pending
+      COALESCE(SUM(CASE WHEN ha_entrado != 'SÍ' AND COALESCE(revoked, 0) = 0 THEN 1 ELSE 0 END), 0) AS pending,
+      COALESCE(SUM(CASE WHEN COALESCE(revoked, 0) = 1 THEN 1 ELSE 0 END), 0) AS revoked
     FROM attendees
     WHERE event_id = ?`,
     args: [Number(eventId)],
@@ -1508,6 +1875,7 @@ export async function getStats(eventId) {
     total: Number(row?.total || 0),
     entered: Number(row?.entered || 0),
     pending: Number(row?.pending || 0),
+    revoked: Number(row?.revoked || 0),
   };
 }
 
@@ -1620,6 +1988,7 @@ export async function importAttendees(eventId, rows, mode = 'merge') {
   let generatedCodes = 0;
   let inserted = 0;
   let updated = 0;
+  const blockedBlacklist = [];
 
   const statements = [];
   if (replaceAll) {
@@ -1632,6 +2001,19 @@ export async function importAttendees(eventId, rows, mode = 'merge') {
     const email = String(row.email ?? '').trim();
     const dni = String(row.dni ?? '').trim().toUpperCase();
     const telefono = String(row.telefono ?? '').trim();
+
+    const blMatch = await findBlacklistMatchForEvent(eid, { email, telefono, dni });
+    if (blMatch) {
+      blockedBlacklist.push({
+        nombre,
+        apellidos,
+        email,
+        field_type: blMatch.field_type,
+        reason: blMatch.reason,
+      });
+      continue;
+    }
+
     const tipoEntrada = String(row.tipo_entrada ?? '').trim() || 'Familia';
     const etiquetasJson = JSON.stringify(normalizeTagsArray(row.etiquetas));
     let codigoUnico = String(row.codigo_unico ?? '').trim();
@@ -1698,10 +2080,11 @@ export async function importAttendees(eventId, rows, mode = 'merge') {
   }
 
   return {
-    processed: rows.length,
+    processed: rows.length - blockedBlacklist.length,
     generatedCodes,
-    inserted: replaceAll ? rows.length : inserted,
+    inserted: replaceAll ? rows.length - blockedBlacklist.length : inserted,
     updated: replaceAll ? 0 : updated,
+    blockedBlacklist,
     stats: await getStats(eid),
   };
 }
@@ -1734,6 +2117,19 @@ export async function createAttendee(
 
   if (!cleanNombre) {
     throw new Error('El campo Nombre es obligatorio.');
+  }
+
+  // Comprobar lista negra global y del evento antes de emitir entrada
+  const blMatch = await findBlacklistMatchForEvent(eid, {
+    email: cleanEmail,
+    telefono: cleanTelefono,
+    dni: cleanDni,
+  });
+  if (blMatch) {
+    throw new Error(
+      `No se puede emitir entrada: ${blMatch.field_type.toUpperCase()} "${blMatch.value}" está en la lista negra` +
+        (blMatch.reason ? ` (${blMatch.reason}).` : '.')
+    );
   }
 
   if (cleanCode) {
@@ -1931,6 +2327,64 @@ export async function validateAndCheckIn(
     };
   }
 
+  // Verificación contra Lista Negra global y del evento
+  const blMatch = await findBlacklistMatchForEvent(eid, {
+    email: attendee.email,
+    telefono: attendee.telefono,
+    dni: attendee.dni,
+  });
+  if (blMatch) {
+    await logScanEvent(db, {
+      eventId: eid,
+      attendeeId: attendee.id,
+      codigoUnico: attendee.codigo_unico,
+      clientOpId,
+      action: 'DENIED_BLACKLIST',
+      offline,
+      deviceId,
+      scannedAtTs: nowTs,
+    });
+    return {
+      status: 'BLACKLISTED',
+      signed: parsed.signed,
+      code: attendee.codigo_unico,
+      attendee,
+      blacklist_match: blMatch,
+      stats: await getStats(eid),
+    };
+  }
+
+  // Restricción por franja horaria según modalidad / tipo de entrada
+  const timeRules = await listTimeWindowRules(eid);
+  const matchedRule = resolveTimeWindowRuleForAttendee(timeRules, attendee.tipo_entrada);
+  if (matchedRule) {
+    const twCheck = evaluateTimeWindow(
+      matchedRule.hora_inicio,
+      matchedRule.hora_limite,
+      getCurrentHHMM(new Date(nowTs))
+    );
+    if (!twCheck.allowed) {
+      await logScanEvent(db, {
+        eventId: eid,
+        attendeeId: attendee.id,
+        codigoUnico: attendee.codigo_unico,
+        clientOpId,
+        action: 'DENIED_TIME_WINDOW',
+        offline,
+        deviceId,
+        scannedAtTs: nowTs,
+      });
+      return {
+        status: 'OUT_OF_TIME_WINDOW',
+        signed: parsed.signed,
+        code: attendee.codigo_unico,
+        attendee,
+        time_window: twCheck,
+        stats: await getStats(eid),
+      };
+    }
+  }
+
   // Control Anti-passback configurable (en minutos)
   const apMinutes = Number(antiPassbackMinutes || 0);
   if (apMinutes > 0 && attendee.last_scan_ts) {
@@ -2048,11 +2502,61 @@ export async function validateAndCheckIn(
   };
 }
 
+/** Anulación o restauración instantánea de una entrada concreta */
+export async function setAttendeeRevoked(eventId, id, revoked = true, reason = '') {
+  await ensureSchema();
+  const db = getDb();
+  const eid = Number(eventId);
+  const attendeeId = Number(id);
+  if (!Number.isInteger(attendeeId)) return null;
+
+  const existingRes = await db.execute({
+    sql: `SELECT id FROM attendees WHERE id = ? AND event_id = ? LIMIT 1`,
+    args: [attendeeId, eid],
+  });
+  if (existingRes.rows.length === 0) return null;
+
+  const isRevoked = Boolean(revoked);
+  const revokedAt = isRevoked ? new Date().toISOString() : '';
+  const cleanReason = isRevoked ? String(reason ?? '').trim().slice(0, 200) : '';
+
+  await db.execute({
+    sql: `UPDATE attendees
+          SET revoked = ?, revoked_at = ?, revoked_reason = ?, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ? AND event_id = ?`,
+    args: [isRevoked ? 1 : 0, revokedAt, cleanReason, attendeeId, eid],
+  });
+
+  const [updatedRes, stats] = await Promise.all([
+    db.execute({
+      sql: `SELECT ${ATTENDEE_SELECT_COLS} FROM attendees WHERE id = ?`,
+      args: [attendeeId],
+    }),
+    getStats(eid),
+  ]);
+
+  return {
+    attendee: mapAttendeeRow(updatedRes.rows[0]),
+    stats,
+  };
+}
+
 /** Paquete completo para caché offline cifrada en el dispositivo de puerta */
 export async function getOfflineEventBundle(event) {
   await ensureSchema();
-  const attendees = await getAllAttendees(event.id);
-  const stats = await getStats(event.id);
+  const [attendees, stats, blacklistEntries, timeWindowRules] = await Promise.all([
+    getAllAttendees(event.id),
+    getStats(event.id),
+    listBlacklistEntries({ eventId: event.id }),
+    listTimeWindowRules(event.id),
+  ]);
+
+  // Enviamos hashes SHA-256 de la lista negra para validar offline sin exponer PII en claro
+  const blacklistHashes = blacklistEntries.map((e) => ({
+    hash: hashBlacklistEntry(e.field_type, e.normalized_value),
+    field_type: e.field_type,
+    reason: e.reason,
+  }));
 
   return {
     event: {
@@ -2067,6 +2571,8 @@ export async function getOfflineEventBundle(event) {
     downloadedAt: Date.now(),
     stats,
     attendees,
+    blacklistHashes,
+    timeWindowRules,
   };
 }
 
@@ -2142,6 +2648,31 @@ export async function syncOfflineOperations(event, operations = []) {
         attendee: `${att.nombre} ${att.apellidos}`.trim(),
         reason: 'REVOKED',
         message: 'La entrada fue anulada en el servidor mientras el lector estaba offline.',
+      });
+      continue;
+    }
+
+    const blMatch = await findBlacklistMatchForEvent(eid, {
+      email: att.email,
+      telefono: att.telefono,
+      dni: att.dni,
+    });
+    if (blMatch) {
+      await logScanEvent(db, {
+        eventId: eid,
+        attendeeId: att.id,
+        codigoUnico: att.codigo_unico,
+        clientOpId,
+        action: 'DENIED_BLACKLIST',
+        offline: true,
+        deviceId,
+        scannedAtTs,
+      });
+      summary.conflicts.push({
+        codigo_unico: att.codigo_unico,
+        attendee: `${att.nombre} ${att.apellidos}`.trim(),
+        reason: 'BLACKLISTED',
+        message: `El asistente fue bloqueado en lista negra (${blMatch.field_type}) mientras el lector estaba offline.`,
       });
       continue;
     }
@@ -2711,6 +3242,7 @@ export async function getUserTicketsByEmail(rawEmail, isVerified = true) {
           a.ha_entrado,
           a.hora_entrada,
           a.revoked,
+          a.revoked_reason,
           e.slug AS event_slug,
           e.titulo AS event_titulo,
           e.fecha AS event_fecha,
@@ -2732,6 +3264,13 @@ export async function getUserTicketsByEmail(rawEmail, isVerified = true) {
   const expired = [];
   let enteredCount = 0;
 
+  // Cargar franjas horarias para los eventos presentes en las entradas del usuario
+  const eventIds = [...new Set(res.rows.map((r) => Number(r.event_id)))];
+  const rulesByEvent = new Map();
+  for (const eid of eventIds) {
+    rulesByEvent.set(eid, await listTimeWindowRules(eid));
+  }
+
   for (const row of res.rows) {
     const haEntrado = normalizeHaEntrado(row.ha_entrado);
     if (haEntrado === 'SÍ') enteredCount++;
@@ -2742,6 +3281,8 @@ export async function getUserTicketsByEmail(rawEmail, isVerified = true) {
     const eventId = Number(row.event_id);
     const codigoUnico = String(row.codigo_unico ?? '');
     const qrToken = String(row.qr_token ?? '').trim() || signQrPayload(eventId, codigoUnico, 1);
+    const tipoEntrada = String(row.tipo_entrada ?? '') || 'Familia';
+    const matchedTw = resolveTimeWindowRuleForAttendee(rulesByEvent.get(eventId) || [], tipoEntrada);
 
     const ticket = {
       id: Number(row.id),
@@ -2751,13 +3292,17 @@ export async function getUserTicketsByEmail(rawEmail, isVerified = true) {
       email: String(row.email ?? ''),
       dni: String(row.dni ?? ''),
       telefono: String(row.telefono ?? ''),
-      tipo_entrada: String(row.tipo_entrada ?? '') || 'Familia',
+      tipo_entrada: tipoEntrada,
       etiquetas: normalizeTagsArray(row.etiquetas),
       codigo_unico: codigoUnico,
       qr_token: qrToken,
       ha_entrado: haEntrado,
       hora_entrada: String(row.hora_entrada ?? ''),
       revoked: Number(row.revoked ?? 0) === 1,
+      revoked_reason: String(row.revoked_reason ?? ''),
+      time_window: matchedTw
+        ? { hora_inicio: matchedTw.hora_inicio, hora_limite: matchedTw.hora_limite }
+        : null,
       is_expired: isExpired,
       is_today: isToday,
       event: {
@@ -2835,6 +3380,8 @@ export async function getUserSingleTicket(rawEmail, attendeeId) {
           a.qr_token,
           a.ha_entrado,
           a.hora_entrada,
+          a.revoked,
+          a.revoked_reason,
           e.slug AS event_slug,
           e.titulo AS event_titulo,
           e.fecha AS event_fecha,
@@ -2870,6 +3417,8 @@ export async function getUserSingleTicket(rawEmail, attendeeId) {
     qr_token: qrToken,
     ha_entrado: normalizeHaEntrado(row.ha_entrado),
     hora_entrada: String(row.hora_entrada ?? ''),
+    revoked: Number(row.revoked ?? 0) === 1,
+    revoked_reason: String(row.revoked_reason ?? ''),
     event: {
       slug: String(row.event_slug ?? ''),
       titulo: String(row.event_titulo ?? ''),

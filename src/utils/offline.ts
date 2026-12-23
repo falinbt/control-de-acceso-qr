@@ -287,13 +287,94 @@ export async function verifyQrInputOffline(
 
 function computeStatsFromList(list: Attendee[]): Stats {
   let entered = 0;
+  let revoked = 0;
   for (const a of list) {
     if (a.ha_entrado === 'SÍ') entered++;
+    if (a.revoked) revoked++;
   }
   return {
     total: list.length,
     entered,
-    pending: list.length - entered,
+    pending: Math.max(0, list.length - entered - revoked),
+    revoked,
+  };
+}
+
+async function sha256Hex(input: string): Promise<string> {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(buf))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function checkOfflineBlacklist(
+  bundle: OfflineBundle,
+  attendee: Attendee
+): Promise<{ field_type: string; reason: string } | null> {
+  const hashes = bundle.blacklistHashes || [];
+  if (hashes.length === 0) return null;
+
+  const candidates: Array<{ field: string; val: string }> = [];
+  const normEmail = (attendee.email || '').trim().toLowerCase();
+  const normTel = (attendee.telefono || '').replace(/[^\d]/g, '');
+  const normDni = (attendee.dni || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+  if (normEmail) candidates.push({ field: 'email', val: normEmail });
+  if (normTel) candidates.push({ field: 'telefono', val: normTel });
+  if (normDni) candidates.push({ field: 'dni', val: normDni });
+
+  for (const c of candidates) {
+    const h = await sha256Hex(`bl-v1:${c.field}:${c.val}`);
+    const match = hashes.find((entry) => entry.hash === h);
+    if (match) {
+      return { field_type: match.field_type, reason: match.reason };
+    }
+  }
+  return null;
+}
+
+function hhmmToMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(':').map(Number);
+  return h * 60 + m;
+}
+
+function checkOfflineTimeWindow(
+  bundle: OfflineBundle,
+  tipoEntrada: string,
+  nowTs: number
+): { allowed: boolean; hora_inicio: string; hora_limite: string; current_time: string } | null {
+  const rules = (bundle.timeWindowRules || []).filter(
+    (r) => r.activa !== false && (r.hora_inicio || r.hora_limite)
+  );
+  if (rules.length === 0) return null;
+
+  const target = (tipoEntrada || '').trim().toLowerCase();
+  const matched =
+    rules.find((r) => r.nombre.trim().toLowerCase() === target) ||
+    rules.find((r) => r.nombre.trim() === '*' || r.nombre.trim().toLowerCase() === 'todas');
+  if (!matched) return null;
+
+  const d = new Date(nowTs);
+  const currentHHMM = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const nowMin = hhmmToMinutes(currentHHMM);
+  let allowed = true;
+
+  if (matched.hora_inicio && matched.hora_limite) {
+    const startMin = hhmmToMinutes(matched.hora_inicio);
+    const endMin = hhmmToMinutes(matched.hora_limite);
+    allowed = startMin <= endMin ? nowMin >= startMin && nowMin <= endMin : nowMin >= startMin || nowMin <= endMin;
+  } else if (matched.hora_inicio) {
+    allowed = nowMin >= hhmmToMinutes(matched.hora_inicio);
+  } else if (matched.hora_limite) {
+    const endMin = hhmmToMinutes(matched.hora_limite);
+    allowed = endMin < 360 ? nowMin <= endMin || nowMin >= 18 * 60 : nowMin <= endMin;
+  }
+
+  return {
+    allowed,
+    hora_inicio: matched.hora_inicio,
+    hora_limite: matched.hora_limite,
+    current_time: currentHHMM,
   };
 }
 
@@ -378,6 +459,40 @@ export async function validateScanOffline(
         offline: true,
         code: attendee.codigo_unico,
         attendee,
+        stats: currentStats,
+      },
+      updatedBundle: bundle,
+      queuedOp: null,
+    };
+  }
+
+  const blMatch = await checkOfflineBlacklist(bundle, attendee);
+  if (blMatch) {
+    return {
+      response: {
+        status: 'BLACKLISTED',
+        signed: verification.signed,
+        offline: true,
+        code: attendee.codigo_unico,
+        attendee,
+        blacklist_match: blMatch,
+        stats: currentStats,
+      },
+      updatedBundle: bundle,
+      queuedOp: null,
+    };
+  }
+
+  const twCheck = checkOfflineTimeWindow(bundle, attendee.tipo_entrada, nowTs);
+  if (twCheck && !twCheck.allowed) {
+    return {
+      response: {
+        status: 'OUT_OF_TIME_WINDOW',
+        signed: verification.signed,
+        offline: true,
+        code: attendee.codigo_unico,
+        attendee,
+        time_window: twCheck,
         stats: currentStats,
       },
       updatedBundle: bundle,

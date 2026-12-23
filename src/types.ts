@@ -2,6 +2,7 @@ export interface Stats {
   total: number;
   entered: number;
   pending: number;
+  revoked?: number;
 }
 
 export type LegalPageId = 'privacidad' | 'terminos' | 'cookies' | 'aviso-legal';
@@ -94,7 +95,35 @@ export interface UploadResponse {
   generatedCodes: number;
   inserted: number;
   updated: number;
+  blockedBlacklist?: Array<{
+    nombre: string;
+    apellidos: string;
+    email: string;
+    field_type: string;
+    reason: string;
+  }>;
   stats: Stats;
+}
+
+export type BlacklistFieldType = 'email' | 'telefono' | 'dni';
+
+export interface BlacklistEntry {
+  id: number;
+  owner_manager_id: number | null;
+  event_id: number | null;
+  field_type: BlacklistFieldType;
+  normalized_value: string;
+  reason: string;
+  created_at?: string;
+}
+
+export interface TimeWindowRule {
+  id: number;
+  event_id: number;
+  nombre: string;
+  hora_inicio: string;
+  hora_limite: string;
+  activa: boolean;
 }
 
 export type ScanStatus =
@@ -103,6 +132,8 @@ export type ScanStatus =
   | 'NOT_FOUND'
   | 'INVALID_SIGNATURE'
   | 'REVOKED'
+  | 'BLACKLISTED'
+  | 'OUT_OF_TIME_WINDOW'
   | 'ANTI_PASSBACK'
   | 'INSPECT';
 
@@ -115,6 +146,17 @@ export interface ScanResponse {
   minutes_ago?: number | null;
   retry_after_seconds?: number;
   anti_passback_minutes?: number;
+  blacklist_match?: {
+    field_type: string;
+    value?: string;
+    reason: string;
+    scope?: string;
+  };
+  time_window?: {
+    hora_inicio: string;
+    hora_limite: string;
+    current_time: string;
+  };
   attendee?: Attendee;
   stats: Stats;
 }
@@ -132,6 +174,12 @@ export interface OfflineBundle {
   downloadedAt: number;
   stats: Stats;
   attendees: Attendee[];
+  blacklistHashes?: Array<{
+    hash: string;
+    field_type: string;
+    reason: string;
+  }>;
+  timeWindowRules?: TimeWindowRule[];
 }
 
 export interface PendingOfflineOp {
@@ -182,6 +230,11 @@ export interface UserTicket {
   ha_entrado: 'SÍ' | 'NO';
   hora_entrada: string;
   revoked?: boolean;
+  revoked_reason?: string;
+  time_window?: {
+    hora_inicio: string;
+    hora_limite: string;
+  } | null;
   is_expired: boolean;
   is_today: boolean;
   event: {

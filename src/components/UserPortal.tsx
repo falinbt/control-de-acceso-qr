@@ -19,6 +19,8 @@ import {
   AlertTriangle,
   FileDown,
   Sun,
+  Ban,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   deleteUserAccount,
@@ -60,6 +62,11 @@ export const UserPortal: React.FC<UserPortalProps> = ({
   const [downloadingId, setDownloadingId] = useState<number | null>(null);
   const [zoomTicket, setZoomTicket] = useState<UserTicket | null>(null);
   const [wakeLockActive, setWakeLockActive] = useState(false);
+  const [privacyShield, setPrivacyShield] = useState(false);
+  const [screenshotWarning, setScreenshotWarning] = useState(false);
+  const [liveClock, setLiveClock] = useState(() =>
+    new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+  );
 
   // Verificación de correo / código
   const [resending, setResending] = useState(false);
@@ -96,6 +103,59 @@ export const UserPortal: React.FC<UserPortalProps> = ({
   useEffect(() => {
     void loadTickets();
   }, [loadTickets]);
+
+  // Mitigación web contra capturas de pantalla en la vista de entradas
+  useEffect(() => {
+    const handleVisibility = () => {
+      setPrivacyShield(document.visibilityState !== 'visible');
+    };
+    const handleBlur = () => setPrivacyShield(true);
+    const handleFocus = () => {
+      setPrivacyShield(false);
+      setScreenshotWarning(false);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const k = e.key.toLowerCase();
+      const isPrintScreen = e.key === 'PrintScreen';
+      const isMacShot = (e.metaKey || e.ctrlKey) && e.shiftKey && ['3', '4', '5', 's'].includes(k);
+      const isPrintShortcut = (e.metaKey || e.ctrlKey) && k === 'p';
+      if (isPrintScreen || isMacShot || isPrintShortcut) {
+        if (isPrintShortcut) e.preventDefault();
+        setPrivacyShield(true);
+        setScreenshotWarning(true);
+        window.setTimeout(() => {
+          setPrivacyShield(false);
+        }, 2500);
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('blur', handleBlur);
+    window.addEventListener('focus', handleFocus);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('blur', handleBlur);
+      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, []);
+
+  // Reloj en vivo para marca de agua dinámica en el pase ampliado
+  useEffect(() => {
+    if (!zoomTicket) return;
+    const tick = () =>
+      setLiveClock(
+        new Date().toLocaleTimeString('es-ES', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        })
+      );
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [zoomTicket]);
 
   // Generar códigos QR con Nivel H y logo de marca centrado
   useEffect(() => {
@@ -269,24 +329,32 @@ export const UserPortal: React.FC<UserPortalProps> = ({
 
   function renderTicketCard(ticket: UserTicket) {
     const entered = ticket.ha_entrado === 'SÍ';
+    const revoked = Boolean(ticket.revoked);
     const qrSrc = qrMap[`${ticket.id}:${ticket.codigo_unico}`];
     const ticketLogo = ticket.event.logo_url || logoUrl || DEFAULT_LOGO_URL;
 
     return (
       <article
         key={ticket.id}
-        className={`flex flex-col overflow-hidden rounded-2xl border bg-surface transition ${
-          ticket.is_expired
-            ? 'border-line opacity-85'
-            : ticket.is_today
-              ? 'border-brand-accent ring-2 ring-brand-soft'
-              : 'border-line hover:border-brand-accent'
+        onContextMenu={(e) => e.preventDefault()}
+        className={`anti-screenshot-pass flex flex-col overflow-hidden rounded-2xl border bg-surface transition select-none ${
+          revoked
+            ? 'border-sem-invalid/50 opacity-85'
+            : ticket.is_expired
+              ? 'border-line opacity-85'
+              : ticket.is_today
+                ? 'border-brand-accent ring-2 ring-brand-soft'
+                : 'border-line hover:border-brand-accent'
         }`}
       >
         {/* Cabecera azul institucional (#003DA5) */}
         <div
           className={`flex items-start justify-between gap-3 px-5 py-4 text-on-brand ${
-            ticket.is_expired ? 'bg-slate-600 dark:bg-slate-800' : 'bg-brand'
+            revoked
+              ? 'bg-sem-invalid'
+              : ticket.is_expired
+                ? 'bg-slate-600 dark:bg-slate-800'
+                : 'bg-brand'
           }`}
         >
           <div className="min-w-0 flex-1">
@@ -330,15 +398,23 @@ export const UserPortal: React.FC<UserPortalProps> = ({
         {/* Estado semántico de acceso */}
         <div
           className={`flex items-center justify-between gap-2 border-b border-line px-5 py-2.5 text-xs font-bold ${
-            entered
-              ? 'bg-sem-valid/12 text-sem-valid'
-              : ticket.is_expired
-                ? 'bg-bg text-muted'
-                : 'bg-brand-soft text-brand-accent'
+            revoked
+              ? 'bg-sem-invalid/15 text-sem-invalid'
+              : entered
+                ? 'bg-sem-valid/12 text-sem-valid'
+                : ticket.is_expired
+                  ? 'bg-bg text-muted'
+                  : 'bg-brand-soft text-brand-accent'
           }`}
         >
           <span className="inline-flex items-center gap-1.5">
-            {entered ? (
+            {revoked ? (
+              <>
+                <Ban className="h-4 w-4 shrink-0" />
+                Entrada anulada por el organizador
+                {ticket.revoked_reason ? ` (${ticket.revoked_reason})` : ''}
+              </>
+            ) : entered ? (
               <>
                 <CheckCircle2 className="h-4 w-4 shrink-0" />
                 Ya accediste al recinto
@@ -355,7 +431,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
               </>
             )}
           </span>
-          {entered && ticket.hora_entrada && (
+          {!revoked && entered && ticket.hora_entrada && (
             <span className="rounded-md bg-sem-valid/15 px-2 py-0.5 font-mono">
               {ticket.hora_entrada}
             </span>
@@ -365,9 +441,21 @@ export const UserPortal: React.FC<UserPortalProps> = ({
         {/* Cuerpo de la tarjeta */}
         <div className="flex flex-1 flex-col items-center gap-4 p-5 sm:flex-row sm:items-center sm:justify-between">
           <div className="w-full min-w-0 flex-1 space-y-2 text-center sm:text-left">
-            <span className="inline-flex rounded-lg bg-brand-soft px-2.5 py-1 text-xs font-bold text-brand-accent">
-              {ticket.tipo_entrada}
-            </span>
+            <div className="flex flex-wrap items-center justify-center gap-1.5 sm:justify-start">
+              <span className="inline-flex rounded-lg bg-brand-soft px-2.5 py-1 text-xs font-bold text-brand-accent">
+                {ticket.tipo_entrada}
+              </span>
+              {ticket.time_window && (ticket.time_window.hora_inicio || ticket.time_window.hora_limite) && (
+                <span className="inline-flex items-center gap-1 rounded-lg border border-sem-warn/35 bg-sem-warn/12 px-2 py-1 text-[11px] font-bold text-sem-warn">
+                  <Clock className="h-3 w-3" />
+                  {ticket.time_window.hora_inicio && ticket.time_window.hora_limite
+                    ? `${ticket.time_window.hora_inicio}–${ticket.time_window.hora_limite}`
+                    : ticket.time_window.hora_limite
+                      ? `Hasta ${ticket.time_window.hora_limite}`
+                      : `Desde ${ticket.time_window.hora_inicio}`}
+                </span>
+              )}
+            </div>
             <p className="break-words text-xl leading-tight font-bold text-ink">
               {ticket.nombre} {ticket.apellidos}
             </p>
@@ -376,29 +464,39 @@ export const UserPortal: React.FC<UserPortalProps> = ({
             </p>
           </div>
 
-          {/* QR siempre sobre lienzo blanco puro #FFFFFF (incluso en modo oscuro) */}
+          {/* QR siempre sobre lienzo blanco puro #FFFFFF (protegido contra capturas y oculto si está anulada) */}
           <div className="flex shrink-0 flex-col items-center">
-            <button
-              type="button"
-              onClick={() => setZoomTicket(ticket)}
-              title="Ampliar QR a pantalla completa para enseñar en puerta"
-              className="group relative rounded-xl border border-line bg-white p-2 transition hover:border-brand-accent"
-            >
-              {qrSrc ? (
-                <img
-                  src={qrSrc}
-                  alt={`QR ${ticket.codigo_unico}`}
-                  className="h-36 w-36 object-contain"
-                />
-              ) : (
-                <div className="flex h-36 w-36 items-center justify-center bg-white text-xs text-slate-400">
-                  Cargando QR...
-                </div>
-              )}
-              <span className="absolute right-1.5 bottom-1.5 rounded-md bg-[#003DA5] p-1 text-white shadow-xs">
-                <Maximize2 className="h-3.5 w-3.5" />
-              </span>
-            </button>
+            {revoked ? (
+              <div className="flex h-36 w-36 flex-col items-center justify-center rounded-xl border border-sem-invalid/40 bg-sem-invalid/10 p-3 text-center text-xs font-bold text-sem-invalid">
+                <Ban className="mb-1.5 h-8 w-8" />
+                QR anulado
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setZoomTicket(ticket)}
+                title="Ampliar QR a pantalla completa para enseñar en puerta"
+                className="group relative rounded-xl border border-line bg-white p-2 transition hover:border-brand-accent"
+              >
+                {qrSrc ? (
+                  <img
+                    src={qrSrc}
+                    alt={`QR ${ticket.codigo_unico}`}
+                    draggable={false}
+                    className={`h-36 w-36 object-contain transition duration-150 ${
+                      privacyShield ? 'blur-lg' : ''
+                    }`}
+                  />
+                ) : (
+                  <div className="flex h-36 w-36 items-center justify-center bg-white text-xs text-slate-400">
+                    Cargando QR...
+                  </div>
+                )}
+                <span className="absolute right-1.5 bottom-1.5 rounded-md bg-[#003DA5] p-1 text-white shadow-xs">
+                  <Maximize2 className="h-3.5 w-3.5" />
+                </span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -406,8 +504,9 @@ export const UserPortal: React.FC<UserPortalProps> = ({
         <div className="flex items-center gap-2 border-t border-line bg-bg px-5 py-3">
           <button
             type="button"
+            disabled={revoked}
             onClick={() => setZoomTicket(ticket)}
-            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-line bg-surface px-3 py-2.5 text-xs font-bold text-ink transition hover:bg-brand-soft"
+            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-line bg-surface px-3 py-2.5 text-xs font-bold text-ink transition hover:bg-brand-soft disabled:cursor-not-allowed disabled:opacity-45"
           >
             <Maximize2 className="h-4 w-4 text-brand-accent" />
             Ampliar QR
@@ -415,9 +514,9 @@ export const UserPortal: React.FC<UserPortalProps> = ({
 
           <button
             type="button"
-            disabled={downloadingId === ticket.id}
+            disabled={revoked || downloadingId === ticket.id}
             onClick={() => void handleDownloadPng(ticket)}
-            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-brand px-3 py-2.5 text-xs font-bold text-on-brand transition hover:bg-brand-hover active:scale-[0.99] disabled:opacity-60"
+            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-brand px-3 py-2.5 text-xs font-bold text-on-brand transition hover:bg-brand-hover active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
           >
             <Download className="h-4 w-4" />
             {downloadingId === ticket.id ? 'Descargando...' : 'Descargar PNG'}
@@ -683,13 +782,14 @@ export const UserPortal: React.FC<UserPortalProps> = ({
 
       <LegalFooter onOpenLegal={onOpenLegal} />
 
-      {/* VISTA AMPLIADA DE ALTA LUMINANCIA A PANTALLA COMPLETA (Lienzo #FFFFFF + Screen Wake Lock) */}
+      {/* VISTA AMPLIADA DE ALTA LUMINANCIA A PANTALLA COMPLETA (Lienzo #FFFFFF + Screen Wake Lock + Protección Capturas) */}
       {zoomTicket && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label="Pase QR ampliado"
-          className="fixed inset-0 z-50 flex flex-col items-center justify-between bg-[#FFFFFF] p-5 text-[#0B1F44] sm:p-8"
+          onContextMenu={(e) => e.preventDefault()}
+          className="anti-screenshot-pass fixed inset-0 z-50 flex flex-col items-center justify-between bg-[#FFFFFF] p-5 text-[#0B1F44] select-none sm:p-8"
         >
           {/* Cabecera del pase a pantalla completa */}
           <div className="flex w-full max-w-md items-center justify-between">
@@ -709,11 +809,25 @@ export const UserPortal: React.FC<UserPortalProps> = ({
             </button>
           </div>
 
-          {/* Tarjeta central blanca de máximo contraste */}
+          {/* Tarjeta central blanca de máximo contraste + protección anti-capturas */}
           <div className="my-auto flex w-full max-w-md flex-col items-center text-center">
-            <span className="rounded-lg bg-[#EAF1FB] px-3 py-1 text-xs font-bold tracking-wide text-[#003DA5] uppercase">
-              {zoomTicket.tipo_entrada}
-            </span>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <span className="rounded-lg bg-[#EAF1FB] px-3 py-1 text-xs font-bold tracking-wide text-[#003DA5] uppercase">
+                {zoomTicket.tipo_entrada}
+              </span>
+              {zoomTicket.time_window &&
+                (zoomTicket.time_window.hora_inicio || zoomTicket.time_window.hora_limite) && (
+                  <span className="inline-flex items-center gap-1 rounded-lg bg-[#D97706]/15 px-2.5 py-1 text-xs font-bold text-[#D97706]">
+                    <Clock className="h-3.5 w-3.5" />
+                    {zoomTicket.time_window.hora_inicio && zoomTicket.time_window.hora_limite
+                      ? `Válida ${zoomTicket.time_window.hora_inicio}–${zoomTicket.time_window.hora_limite}`
+                      : zoomTicket.time_window.hora_limite
+                        ? `Hasta ${zoomTicket.time_window.hora_limite}`
+                        : `Desde ${zoomTicket.time_window.hora_inicio}`}
+                  </span>
+                )}
+            </div>
+
             <p className="mt-2.5 text-xs font-bold tracking-wider text-[#526480] uppercase">
               {zoomTicket.event.titulo}
             </p>
@@ -721,18 +835,43 @@ export const UserPortal: React.FC<UserPortalProps> = ({
               {zoomTicket.nombre} {zoomTicket.apellidos}
             </h3>
 
-            {/* QR grande sobre blanco puro con quiet zone generosa */}
-            <div className="mt-6 rounded-3xl border-2 border-[#DCE4F2] bg-[#FFFFFF] p-4 shadow-sm">
+            {/* QR grande sobre blanco puro con quiet zone generosa + velo de privacidad al perder foco / captura */}
+            <div className="relative mt-5 rounded-3xl border-2 border-[#DCE4F2] bg-[#FFFFFF] p-4 shadow-sm">
               {qrMap[`${zoomTicket.id}:${zoomTicket.codigo_unico}`] && (
                 <img
                   src={qrMap[`${zoomTicket.id}:${zoomTicket.codigo_unico}`]}
                   alt={`QR ${zoomTicket.codigo_unico}`}
-                  className="h-72 w-72 object-contain sm:h-80 sm:w-80"
+                  draggable={false}
+                  className={`h-72 w-72 object-contain transition duration-150 sm:h-80 sm:w-80 ${
+                    privacyShield ? 'blur-xl' : ''
+                  }`}
                 />
+              )}
+
+              {privacyShield && (
+                <div className="absolute inset-0 flex flex-col items-center justify-center rounded-3xl bg-[#FFFFFF]/90 p-5 text-center">
+                  <ShieldAlert className="h-10 w-10 text-[#DC2626]" />
+                  <p className="mt-2 text-sm font-extrabold text-[#0B1F44]">
+                    {screenshotWarning
+                      ? 'Captura bloqueada por seguridad'
+                      : 'Pase oculto en segundo plano'}
+                  </p>
+                  <p className="mt-1 text-xs text-[#526480]">
+                    Mantén esta pantalla activa en primer plano para mostrar el QR en puerta.
+                  </p>
+                </div>
               )}
             </div>
 
-            <p className="mt-5 rounded-xl bg-[#003DA5] px-6 py-2.5 font-mono text-xl font-bold tracking-widest text-white">
+            {/* Sello dinámico en vivo (fuera del quiet zone del QR para no afectar al escaneo) */}
+            <div className="mt-3 inline-flex items-center gap-2 rounded-full border border-[#DCE4F2] bg-[#F7F9FC] px-3.5 py-1 text-[11px] font-bold text-[#526480]">
+              <ShieldCheck className="h-3.5 w-3.5 text-[#003DA5]" />
+              <span>Pase en vivo · {liveClock}</span>
+              <span>·</span>
+              <span className="truncate max-w-[140px]">{userEmail}</span>
+            </div>
+
+            <p className="mt-4 rounded-xl bg-[#003DA5] px-6 py-2.5 font-mono text-xl font-bold tracking-widest text-white">
               {zoomTicket.codigo_unico}
             </p>
 
@@ -744,16 +883,16 @@ export const UserPortal: React.FC<UserPortalProps> = ({
             )}
           </div>
 
-          {/* Aviso discreto de brillo + estado Wake Lock */}
+          {/* Aviso discreto de brillo + estado Wake Lock + protección anti-captura */}
           <div className="w-full max-w-md rounded-2xl border border-[#DCE4F2] bg-[#F7F9FC] px-4 py-3 text-center text-xs text-[#526480]">
             <p className="inline-flex items-center justify-center gap-1.5 font-semibold text-[#0B1F44]">
               <Sun className="h-4 w-4 text-[#003DA5]" />
               {wakeLockActive
-                ? 'Pantalla bloqueada activa (no se apagará)'
-                : 'Modo pase de máxima luminosidad'}
+                ? 'Pantalla bloqueada activa · Protegida contra capturas'
+                : 'Modo pase de máxima luminosidad · Protegido contra capturas'}
             </p>
             <p className="mt-0.5 text-[11px]">
-              Si el lector tarda en enfocar, sube el brillo de tu móvil al 100 %.
+              Muestra esta pantalla en vivo en la puerta y sube el brillo si está bajo.
             </p>
           </div>
         </div>

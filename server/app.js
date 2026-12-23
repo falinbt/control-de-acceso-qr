@@ -21,6 +21,13 @@ import {
   listCustomTags,
   createCustomTag,
   deleteCustomTag,
+  listBlacklistEntries,
+  addBlacklistEntry,
+  deleteBlacklistEntry,
+  listTimeWindowRules,
+  upsertTimeWindowRule,
+  deleteTimeWindowRule,
+  setAttendeeRevoked,
   listEvents,
   getEventBySlug,
   findEventByAccessPassword,
@@ -818,6 +825,14 @@ app.get('/api/user/tickets/:id/png', requireAuth, requireUser, async (req, res) 
       res.status(404).json({ error: 'Entrada no encontrada para tu cuenta.' });
       return;
     }
+    if (ticket.revoked) {
+      res.status(403).json({
+        error: ticket.revoked_reason
+          ? `Esta entrada ha sido anulada por el organizador (${ticket.revoked_reason}).`
+          : 'Esta entrada ha sido anulada por el organizador y no se puede descargar.',
+      });
+      return;
+    }
 
     const pngBuffer = await renderFullTicketPng(ticket, {
       titulo: ticket.event.titulo,
@@ -1138,6 +1153,50 @@ app.delete('/api/tags/:id', requireAuth, requireOrganizer, async (req, res) => {
   }
 });
 
+// --- LISTA NEGRA GLOBAL (ADMIN / GESTOR) ---
+
+app.get('/api/blacklist', requireAuth, requireOrganizer, async (req, res) => {
+  try {
+    const isAdmin = req.session.role === 'admin';
+    const ownerManagerId = req.session.role === 'manager' ? req.session.managerId : null;
+    const entries = await listBlacklistEntries({ ownerManagerId, isAdmin });
+    res.json({ entries });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Error al cargar la lista negra.' });
+  }
+});
+
+app.post('/api/blacklist', requireAuth, requireOrganizer, async (req, res) => {
+  try {
+    const ownerManagerId = req.session.role === 'manager' ? req.session.managerId : null;
+    const entry = await addBlacklistEntry({
+      ownerManagerId,
+      eventId: null,
+      field_type: req.body?.field_type,
+      value: req.body?.value,
+      reason: req.body?.reason,
+    });
+    res.status(201).json({ ok: true, entry });
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'No se pudo añadir a la lista negra.' });
+  }
+});
+
+app.delete('/api/blacklist/:id', requireAuth, requireOrganizer, async (req, res) => {
+  try {
+    const isAdmin = req.session.role === 'admin';
+    const ownerManagerId = req.session.role === 'manager' ? req.session.managerId : null;
+    const deleted = await deleteBlacklistEntry(req.params.id, { ownerManagerId, isAdmin });
+    if (!deleted) {
+      res.status(404).json({ error: 'Registro no encontrado en la lista negra.' });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'No se pudo eliminar el registro.' });
+  }
+});
+
 // --- GESTIÓN DE EVENTOS (ADMIN Y GESTORES AUTORIZADOS) ---
 
 app.get('/api/events', requireAuth, requireOrganizer, async (req, res) => {
@@ -1296,6 +1355,138 @@ app.patch(
       res.json({ ok: true, ...result });
     } catch (err) {
       res.status(500).json({ error: err.message || 'Error al cambiar el estado.' });
+    }
+  }
+);
+
+app.patch(
+  '/api/events/:slug/attendees/:id/revoke',
+  requireAuth,
+  resolveEventMiddleware,
+  async (req, res) => {
+    try {
+      const revoked = req.body?.revoked !== false;
+      const reason = req.body?.reason ?? '';
+      const result = await setAttendeeRevoked(req.event.id, req.params.id, revoked, reason);
+      if (!result) {
+        res.status(404).json({ error: 'Asistente no encontrado.' });
+        return;
+      }
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ error: err.message || 'No se pudo actualizar la anulación.' });
+    }
+  }
+);
+
+// --- LISTA NEGRA POR EVENTO ---
+
+app.get(
+  '/api/events/:slug/blacklist',
+  requireAuth,
+  resolveEventMiddleware,
+  async (req, res) => {
+    try {
+      const entries = await listBlacklistEntries({ eventId: req.event.id });
+      res.json({ entries });
+    } catch (err) {
+      res.status(500).json({ error: err.message || 'Error al cargar lista negra del evento.' });
+    }
+  }
+);
+
+app.post(
+  '/api/events/:slug/blacklist',
+  requireAuth,
+  resolveEventMiddleware,
+  async (req, res) => {
+    try {
+      const ownerManagerId =
+        req.session.role === 'manager'
+          ? req.session.managerId
+          : req.event.owner_manager_id ?? null;
+      const entry = await addBlacklistEntry({
+        ownerManagerId,
+        eventId: req.event.id,
+        field_type: req.body?.field_type,
+        value: req.body?.value,
+        reason: req.body?.reason,
+      });
+      res.status(201).json({ ok: true, entry });
+    } catch (err) {
+      res.status(400).json({ error: err.message || 'No se pudo añadir a la lista negra.' });
+    }
+  }
+);
+
+app.delete(
+  '/api/events/:slug/blacklist/:id',
+  requireAuth,
+  resolveEventMiddleware,
+  async (req, res) => {
+    try {
+      const isAdmin = req.session.role === 'admin';
+      const ownerManagerId = req.session.role === 'manager' ? req.session.managerId : null;
+      const deleted = await deleteBlacklistEntry(req.params.id, { ownerManagerId, isAdmin });
+      if (!deleted) {
+        res.status(404).json({ error: 'Registro no encontrado.' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err.message || 'No se pudo eliminar el registro.' });
+    }
+  }
+);
+
+// --- RESTRICCIONES POR FRANJA HORARIA ---
+
+app.get(
+  '/api/events/:slug/time-windows',
+  requireAuth,
+  resolveEventMiddleware,
+  async (req, res) => {
+    try {
+      const rules = await listTimeWindowRules(req.event.id);
+      res.json({ rules });
+    } catch (err) {
+      res.status(500).json({ error: err.message || 'Error al cargar franjas horarias.' });
+    }
+  }
+);
+
+app.post(
+  '/api/events/:slug/time-windows',
+  requireAuth,
+  resolveEventMiddleware,
+  async (req, res) => {
+    try {
+      const rule = await upsertTimeWindowRule(req.event.id, {
+        nombre: req.body?.nombre,
+        hora_inicio: req.body?.hora_inicio,
+        hora_limite: req.body?.hora_limite,
+      });
+      res.status(201).json({ ok: true, rule });
+    } catch (err) {
+      res.status(400).json({ error: err.message || 'No se pudo guardar la franja horaria.' });
+    }
+  }
+);
+
+app.delete(
+  '/api/events/:slug/time-windows/:id',
+  requireAuth,
+  resolveEventMiddleware,
+  async (req, res) => {
+    try {
+      const deleted = await deleteTimeWindowRule(req.event.id, req.params.id);
+      if (!deleted) {
+        res.status(404).json({ error: 'Regla horaria no encontrada.' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err.message || 'No se pudo eliminar la regla.' });
     }
   }
 );
