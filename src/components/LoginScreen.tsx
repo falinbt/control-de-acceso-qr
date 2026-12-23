@@ -3,7 +3,6 @@ import {
   Lock,
   Eye,
   EyeOff,
-  QrCode,
   AlertTriangle,
   LogIn,
   Mail,
@@ -17,23 +16,31 @@ import {
   registerUserAccount,
 } from '../api';
 import type { AuthState, LegalPageId } from '../types';
+import type { ThemePreference } from '../utils/theme';
+import { BrandLogo } from './BrandLogo';
+import { ThemeToggle } from './ThemeToggle';
 import { LegalFooter } from './LegalFooter';
 
 interface LoginScreenProps {
   defaultMode?: 'attendee' | 'organizer';
+  logoUrl?: string;
+  themePreference: ThemePreference;
+  onThemeChange: (next: ThemePreference) => void;
   onAuthenticated: (auth: AuthState) => void;
   onOpenLegal: (page: LegalPageId) => void;
 }
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({
   defaultMode = 'attendee',
+  logoUrl,
+  themePreference,
+  onThemeChange,
   onAuthenticated,
   onOpenLegal,
 }) => {
   const [mode, setMode] = useState<'attendee' | 'organizer'>(defaultMode);
   const [attendeeTab, setAttendeeTab] = useState<'login' | 'register'>('login');
 
-  // Campos de asistentes
   const [email, setEmail] = useState('');
   const [userPassword, setUserPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -43,7 +50,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [acceptLegal, setAcceptLegal] = useState(false);
   const [confirmAge, setConfirmAge] = useState(false);
 
-  // Flujo organizador / puerta
   const [orgPassword, setOrgPassword] = useState('');
   const [showOrgPassword, setShowOrgPassword] = useState(false);
 
@@ -142,28 +148,29 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   }
 
   return (
-    <div className="flex min-h-screen flex-col justify-between bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 p-4">
-      <div className="flex flex-1 items-center justify-center py-4">
-        <div className="w-full max-w-md rounded-3xl border border-white/10 bg-white p-7 shadow-2xl sm:p-8">
+    <div className="flex min-h-screen flex-col justify-between bg-bg text-ink">
+      {/* Barra superior minimalista con selector de tema */}
+      <div className="mx-auto flex w-full max-w-5xl items-center justify-end px-4 pt-4 sm:px-6">
+        <ThemeToggle preference={themePreference} onChange={onThemeChange} />
+      </div>
+
+      <div className="flex flex-1 items-center justify-center px-4 py-8">
+        <div className="w-full max-w-md rounded-3xl border border-line bg-surface p-7 shadow-sm sm:p-9">
           <div className="flex flex-col items-center text-center">
-            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-indigo-600 text-white shadow-lg shadow-indigo-600/30">
-              <QrCode className="h-8 w-8" />
-            </div>
-            <h1 className="mt-4 text-2xl font-black tracking-tight text-slate-900">
+            <BrandLogo src={logoUrl} size="lg" />
+            <h1 className="mt-5 text-2xl font-bold tracking-tight text-ink">
               Control de Acceso QR
             </h1>
-            <p className="mt-1.5 text-sm text-slate-500">
+            <p className="mt-1.5 text-sm font-normal text-muted">
               {mode === 'attendee'
                 ? 'Accede con tu correo electrónico para ver y descargar tus entradas.'
                 : 'Acceso para administradores y personal de puerta del evento.'}
             </p>
           </div>
 
-          {/* MODO 1: ACCESO PARA ASISTENTES (POR DEFECTO) */}
           {mode === 'attendee' && (
-            <div className="mt-6">
-              {/* Pestañas explícitas Iniciar sesión / Crear cuenta (evita enumeración de correos) */}
-              <div className="mb-5 grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-100 p-1">
+            <div className="mt-7">
+              <div className="mb-5 grid grid-cols-2 gap-1 rounded-2xl border border-line bg-bg p-1">
                 <button
                   type="button"
                   onClick={() => {
@@ -172,8 +179,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   }}
                   className={`rounded-xl py-2.5 text-sm font-bold transition ${
                     attendeeTab === 'login'
-                      ? 'bg-white text-indigo-700 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-brand text-on-brand'
+                      : 'text-muted hover:bg-brand-soft hover:text-ink'
                   }`}
                 >
                   Iniciar sesión
@@ -186,8 +193,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   }}
                   className={`rounded-xl py-2.5 text-sm font-bold transition ${
                     attendeeTab === 'register'
-                      ? 'bg-white text-indigo-700 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-brand text-on-brand'
+                      : 'text-muted hover:bg-brand-soft hover:text-ink'
                   }`}
                 >
                   Crear cuenta
@@ -199,9 +206,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   <div>
                     <label
                       htmlFor="user-email-login"
-                      className="mb-1.5 flex items-center gap-1.5 text-sm font-bold text-slate-700"
+                      className="mb-1.5 flex items-center gap-1.5 text-sm font-semibold text-ink"
                     >
-                      <Mail className="h-4 w-4 text-indigo-600" />
+                      <Mail className="h-4 w-4 text-brand-accent" />
                       Correo electrónico
                     </label>
                     <input
@@ -213,16 +220,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       placeholder="ejemplo@correo.com"
                       autoFocus
                       autoComplete="email"
-                      className="w-full rounded-xl border-2 border-slate-200 bg-slate-50 px-4 py-3 text-base font-semibold text-slate-900 transition focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+                      className="w-full rounded-xl border border-line bg-bg px-4 py-3 text-base text-ink placeholder:text-muted/60 focus:border-brand-accent focus:ring-2 focus:ring-brand-soft focus:outline-none"
                     />
                   </div>
 
                   <div>
                     <label
                       htmlFor="user-pass-login"
-                      className="mb-1.5 flex items-center gap-1.5 text-sm font-bold text-slate-700"
+                      className="mb-1.5 flex items-center gap-1.5 text-sm font-semibold text-ink"
                     >
-                      <Lock className="h-4 w-4 text-indigo-600" />
+                      <Lock className="h-4 w-4 text-brand-accent" />
                       Contraseña
                     </label>
                     <div className="relative">
@@ -234,12 +241,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                         onChange={(e) => setUserPassword(e.target.value)}
                         placeholder="Introduce tu contraseña..."
                         autoComplete="current-password"
-                        className="w-full rounded-xl border-2 border-slate-200 bg-slate-50 py-3 pr-12 pl-4 text-base font-semibold text-slate-900 transition focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+                        className="w-full rounded-xl border border-line bg-bg py-3 pr-12 pl-4 text-base text-ink placeholder:text-muted/60 focus:border-brand-accent focus:ring-2 focus:ring-brand-soft focus:outline-none"
                       />
                       <button
                         type="button"
                         onClick={() => setShowUserPassword((prev) => !prev)}
-                        className="absolute top-1/2 right-3 -translate-y-1/2 rounded-lg p-1.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+                        className="absolute top-1/2 right-3 -translate-y-1/2 rounded-lg p-1.5 text-muted hover:bg-brand-soft hover:text-ink"
                       >
                         {showUserPassword ? (
                           <EyeOff className="h-5 w-5" />
@@ -251,8 +258,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   </div>
 
                   {error && (
-                    <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm font-medium text-rose-800">
-                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                    <div className="flex items-start gap-2 rounded-xl border border-sem-invalid/30 bg-sem-invalid/10 px-3.5 py-2.5 text-sm font-medium text-sem-invalid">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                       <span>{error}</span>
                     </div>
                   )}
@@ -260,13 +267,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   <button
                     type="submit"
                     disabled={submitting || !email.trim() || !userPassword}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-3.5 text-base font-extrabold text-white shadow-md shadow-indigo-600/20 transition hover:bg-indigo-700 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:shadow-none"
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-brand px-5 py-3.5 text-base font-bold text-on-brand transition hover:bg-brand-hover active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     <LogIn className="h-5 w-5" />
                     {submitting ? 'Entrando...' : 'Entrar a mis entradas'}
                   </button>
 
-                  <p className="text-center text-xs text-slate-500">
+                  <p className="text-center text-xs text-muted">
                     ¿Primera vez aquí? Pulsa arriba en{' '}
                     <button
                       type="button"
@@ -274,7 +281,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                         setAttendeeTab('register');
                         setError(null);
                       }}
-                      className="font-bold text-indigo-600 underline"
+                      className="font-bold text-brand-accent underline"
                     >
                       Crear cuenta
                     </button>
@@ -287,9 +294,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   <div>
                     <label
                       htmlFor="user-email-register"
-                      className="mb-1 flex items-center gap-1.5 text-sm font-bold text-slate-700"
+                      className="mb-1 flex items-center gap-1.5 text-sm font-semibold text-ink"
                     >
-                      <Mail className="h-4 w-4 text-indigo-600" />
+                      <Mail className="h-4 w-4 text-brand-accent" />
                       Tu correo electrónico
                     </label>
                     <input
@@ -301,16 +308,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       placeholder="ejemplo@correo.com"
                       autoFocus
                       autoComplete="email"
-                      className="w-full rounded-xl border-2 border-slate-200 bg-slate-50 px-4 py-3 text-base font-semibold text-slate-900 transition focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+                      className="w-full rounded-xl border border-line bg-bg px-4 py-3 text-base text-ink placeholder:text-muted/60 focus:border-brand-accent focus:ring-2 focus:ring-brand-soft focus:outline-none"
                     />
                   </div>
 
                   <div>
                     <label
                       htmlFor="user-register-pass"
-                      className="mb-1 flex items-center gap-1.5 text-sm font-bold text-slate-700"
+                      className="mb-1 flex items-center gap-1.5 text-sm font-semibold text-ink"
                     >
-                      <Lock className="h-4 w-4 text-indigo-600" />
+                      <Lock className="h-4 w-4 text-brand-accent" />
                       Crea tu contraseña
                     </label>
                     <div className="relative">
@@ -323,12 +330,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                         onChange={(e) => setUserPassword(e.target.value)}
                         placeholder="Mínimo 6 caracteres..."
                         autoComplete="new-password"
-                        className="w-full rounded-xl border-2 border-slate-200 bg-slate-50 py-3 pr-12 pl-4 text-base font-semibold text-slate-900 transition focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+                        className="w-full rounded-xl border border-line bg-bg py-3 pr-12 pl-4 text-base text-ink placeholder:text-muted/60 focus:border-brand-accent focus:ring-2 focus:ring-brand-soft focus:outline-none"
                       />
                       <button
                         type="button"
                         onClick={() => setShowUserPassword((prev) => !prev)}
-                        className="absolute top-1/2 right-3 -translate-y-1/2 rounded-lg p-1.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+                        className="absolute top-1/2 right-3 -translate-y-1/2 rounded-lg p-1.5 text-muted hover:bg-brand-soft hover:text-ink"
                       >
                         {showUserPassword ? (
                           <EyeOff className="h-5 w-5" />
@@ -342,7 +349,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   <div>
                     <label
                       htmlFor="user-register-confirm"
-                      className="mb-1 block text-sm font-bold text-slate-700"
+                      className="mb-1 block text-sm font-semibold text-ink"
                     >
                       Repite tu contraseña
                     </label>
@@ -355,19 +362,19 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       onChange={(e) => setConfirmPassword(e.target.value)}
                       placeholder="Vuelve a escribirla..."
                       autoComplete="new-password"
-                      className="w-full rounded-xl border-2 border-slate-200 bg-slate-50 px-4 py-3 text-base font-semibold text-slate-900 transition focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+                      className="w-full rounded-xl border border-line bg-bg px-4 py-3 text-base text-ink placeholder:text-muted/60 focus:border-brand-accent focus:ring-2 focus:ring-brand-soft focus:outline-none"
                     />
                   </div>
 
                   {/* Casillas obligatorias RGPD / LOPDGDD (DESMARCADAS POR DEFECTO) */}
-                  <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-700">
+                  <div className="space-y-2.5 rounded-xl border border-line bg-bg p-3.5 text-xs text-muted">
                     <label className="flex cursor-pointer items-start gap-2.5">
                       <input
                         id="consent-legal-checkbox"
                         type="checkbox"
                         checked={acceptLegal}
                         onChange={(e) => setAcceptLegal(e.target.checked)}
-                        className="mt-0.5 h-4 w-4 shrink-0 rounded accent-indigo-600"
+                        className="mt-0.5 h-4 w-4 shrink-0 rounded accent-brand"
                       />
                       <span>
                         He leído y acepto la{' '}
@@ -377,7 +384,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                             e.preventDefault();
                             onOpenLegal('privacidad');
                           }}
-                          className="font-bold text-indigo-700 underline"
+                          className="font-bold text-brand-accent underline"
                         >
                           Política de Privacidad
                         </a>{' '}
@@ -388,7 +395,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                             e.preventDefault();
                             onOpenLegal('terminos');
                           }}
-                          className="font-bold text-indigo-700 underline"
+                          className="font-bold text-brand-accent underline"
                         >
                           Términos y Condiciones de Uso
                         </a>
@@ -402,18 +409,19 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                         type="checkbox"
                         checked={confirmAge}
                         onChange={(e) => setConfirmAge(e.target.checked)}
-                        className="mt-0.5 h-4 w-4 shrink-0 rounded accent-indigo-600"
+                        className="mt-0.5 h-4 w-4 shrink-0 rounded accent-brand"
                       />
                       <span>
-                        Confirmo que tengo <strong>14 años o más</strong> (o cuento con la
-                        autorización de mi madre, padre o tutor legal conforme al Art. 7 LOPDGDD). *
+                        Confirmo que tengo <strong className="text-ink">14 años o más</strong> (o
+                        cuento con la autorización de mi madre, padre o tutor legal conforme al Art.
+                        7 LOPDGDD). *
                       </span>
                     </label>
                   </div>
 
                   {error && (
-                    <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm font-medium text-rose-800">
-                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                    <div className="flex items-start gap-2 rounded-xl border border-sem-invalid/30 bg-sem-invalid/10 px-3.5 py-2.5 text-sm font-medium text-sem-invalid">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                       <span>{error}</span>
                     </div>
                   )}
@@ -428,7 +436,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       !acceptLegal ||
                       !confirmAge
                     }
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-3.5 text-base font-extrabold text-white shadow-md shadow-indigo-600/20 transition hover:bg-indigo-700 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:shadow-none"
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-brand px-5 py-3.5 text-base font-bold text-on-brand transition hover:bg-brand-hover active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     <UserPlus className="h-5 w-5" />
                     {submitting ? 'Creando cuenta...' : 'Crear cuenta y entrar'}
@@ -436,15 +444,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 </form>
               )}
 
-              {/* Botón discreto para Organizadores / Puerta */}
-              <div className="mt-6 border-t border-slate-100 pt-4 text-center">
+              <div className="mt-6 border-t border-line pt-4 text-center">
                 <button
                   type="button"
                   onClick={() => {
                     setMode('organizer');
                     setError(null);
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
+                  className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-muted transition hover:bg-brand-soft hover:text-ink"
                 >
                   <Shield className="h-3.5 w-3.5" />
                   Acceso Organizadores / Puerta
@@ -453,16 +460,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             </div>
           )}
 
-          {/* MODO 2: ACCESO ORGANIZADORES / PUERTA */}
           {mode === 'organizer' && (
             <div className="mt-7">
               <form onSubmit={handleOrganizerSubmit} className="space-y-4">
                 <div>
                   <label
                     htmlFor="app-password-input"
-                    className="mb-1.5 flex items-center gap-1.5 text-sm font-bold text-slate-700"
+                    className="mb-1.5 flex items-center gap-1.5 text-sm font-semibold text-ink"
                   >
-                    <Lock className="h-4 w-4 text-indigo-600" />
+                    <Lock className="h-4 w-4 text-brand-accent" />
                     Contraseña de administrador o de evento
                   </label>
                   <div className="relative">
@@ -474,13 +480,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       placeholder="Contraseña de admin o clave del evento..."
                       autoFocus
                       autoComplete="current-password"
-                      className="w-full rounded-xl border-2 border-slate-200 bg-slate-50 py-3.5 pr-12 pl-4 text-base font-semibold text-slate-900 transition focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+                      className="w-full rounded-xl border border-line bg-bg py-3.5 pr-12 pl-4 text-base text-ink placeholder:text-muted/60 focus:border-brand-accent focus:ring-2 focus:ring-brand-soft focus:outline-none"
                     />
                     <button
                       type="button"
                       onClick={() => setShowOrgPassword((prev) => !prev)}
                       aria-label={showOrgPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
-                      className="absolute top-1/2 right-3 -translate-y-1/2 rounded-lg p-1.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+                      className="absolute top-1/2 right-3 -translate-y-1/2 rounded-lg p-1.5 text-muted hover:bg-brand-soft hover:text-ink"
                     >
                       {showOrgPassword ? (
                         <EyeOff className="h-5 w-5" />
@@ -492,8 +498,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 </div>
 
                 {error && (
-                  <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm font-medium text-rose-800">
-                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                  <div className="flex items-start gap-2 rounded-xl border border-sem-invalid/30 bg-sem-invalid/10 px-3.5 py-2.5 text-sm font-medium text-sem-invalid">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                     <span>{error}</span>
                   </div>
                 )}
@@ -501,21 +507,21 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 <button
                   type="submit"
                   disabled={submitting || !orgPassword.trim()}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 py-3.5 text-base font-extrabold text-white shadow-md transition hover:bg-slate-800 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:shadow-none"
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-brand px-5 py-3.5 text-base font-bold text-on-brand transition hover:bg-brand-hover active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <LogIn className="h-5 w-5" />
                   {submitting ? 'Verificando...' : 'Entrar al panel'}
                 </button>
               </form>
 
-              <div className="mt-6 border-t border-slate-100 pt-4 text-center">
+              <div className="mt-6 border-t border-line pt-4 text-center">
                 <button
                   type="button"
                   onClick={() => {
                     setMode('attendee');
                     setError(null);
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-indigo-600 transition hover:bg-indigo-50 hover:text-indigo-800"
+                  className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-brand-accent transition hover:bg-brand-soft"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" />
                   Volver al acceso de asistentes (Mis Entradas)
@@ -526,7 +532,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         </div>
       </div>
 
-      <LegalFooter dark onOpenLegal={onOpenLegal} />
+      <LegalFooter onOpenLegal={onOpenLegal} />
     </div>
   );
 };

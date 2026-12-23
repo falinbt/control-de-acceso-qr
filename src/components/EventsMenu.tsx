@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  QrCode,
   PlusCircle,
   Calendar,
   MapPin,
@@ -13,7 +12,6 @@ import {
   Check,
   RefreshCw,
   Ticket,
-  Sparkles,
   KeyRound,
   Eye,
   EyeOff,
@@ -29,12 +27,23 @@ import {
   createEvent,
   deleteEvent,
   fetchSmtpStatus,
+  resetGlobalBrandLogo,
+  uploadGlobalBrandLogo,
 } from '../api';
+import type { ThemePreference } from '../utils/theme';
+import { BrandLogo } from './BrandLogo';
+import { BrandingSection } from './BrandingSection';
+import { ThemeToggle } from './ThemeToggle';
 import { LegalFooter } from './LegalFooter';
 
 interface EventsMenuProps {
   events: EventItem[];
   loading: boolean;
+  globalLogoUrl: string;
+  hasGlobalCustomLogo: boolean;
+  themePreference: ThemePreference;
+  onThemeChange: (next: ThemePreference) => void;
+  onGlobalBrandChanged: (logoUrl: string, hasCustomLogo: boolean) => void;
   onSelectEvent: (slug: string) => void;
   onEventsChanged: () => Promise<void>;
   onLogout: () => void;
@@ -44,6 +53,11 @@ interface EventsMenuProps {
 export const EventsMenu: React.FC<EventsMenuProps> = ({
   events,
   loading,
+  globalLogoUrl,
+  hasGlobalCustomLogo,
+  themePreference,
+  onThemeChange,
+  onGlobalBrandChanged,
   onSelectEvent,
   onEventsChanged,
   onLogout,
@@ -182,60 +196,72 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
     }
   }
 
+  async function handleUploadGlobalLogo(file: File) {
+    const res = await uploadGlobalBrandLogo(file);
+    onGlobalBrandChanged(res.logoUrl, res.hasCustomLogo);
+    await onEventsChanged();
+  }
+
+  async function handleResetGlobalLogo() {
+    const res = await resetGlobalBrandLogo();
+    onGlobalBrandChanged(res.logoUrl, res.hasCustomLogo);
+    await onEventsChanged();
+  }
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
+    <div className="min-h-screen bg-bg text-ink">
       {/* Cabecera superior */}
-      <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4 sm:px-6 lg:px-8">
+      <header className="sticky top-0 z-20 border-b border-line bg-bg/95 backdrop-blur-md">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6 lg:px-8">
           <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-sm">
-              <QrCode className="h-6 w-6" />
-            </div>
+            <BrandLogo src={globalLogoUrl} size="md" />
             <div>
-              <h1 className="text-lg leading-tight font-black tracking-tight text-slate-900">
+              <h1 className="text-base leading-tight font-extrabold tracking-tight text-ink sm:text-lg">
                 Control de Acceso QR
               </h1>
-              <p className="text-xs font-medium text-slate-500">
-                Selector de eventos · Turso Cloud
+              <p className="text-xs font-medium text-muted">
+                Panel de administración · Gestión de eventos
               </p>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onLogout}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
-          >
-            <LogOut className="h-4 w-4" />
-            Salir
-          </button>
+          <div className="flex items-center gap-2">
+            <ThemeToggle preference={themePreference} onChange={onThemeChange} />
+            <button
+              type="button"
+              onClick={onLogout}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-surface px-3.5 py-2 text-xs font-bold text-ink transition hover:bg-brand-soft"
+            >
+              <LogOut className="h-4 w-4 text-muted" />
+              Salir
+            </button>
+          </div>
         </div>
       </header>
 
       <main className="mx-auto max-w-6xl space-y-6 px-4 py-8 sm:px-6 lg:px-8">
-        {/* Banner de bienvenida + botón crear evento */}
-        <section className="rounded-3xl bg-gradient-to-br from-slate-900 via-indigo-950 to-indigo-900 p-6 text-white shadow-lg sm:p-8">
+        {/* Banner institucional limpio */}
+        <section className="rounded-3xl bg-brand p-6 text-on-brand sm:p-8">
           <div className="flex flex-col gap-5 md:flex-row md:items-center md:justify-between">
             <div>
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-indigo-200">
-                <Sparkles className="h-3.5 w-3.5" />
-                Panel de bienvenida
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold text-white">
+                Panel de administración
               </span>
-              <h2 className="mt-3 text-2xl font-black tracking-tight sm:text-3xl">
+              <h2 className="mt-3 text-2xl font-extrabold tracking-tight sm:text-3xl">
                 Selecciona un evento o crea uno nuevo
               </h2>
-              <p className="mt-1.5 max-w-2xl text-sm text-indigo-100/80">
-                Cada evento tiene su propia web independiente (<code>/evento/nombre</code>), su
-                lista de asistentes en Excel, sus entradas con QR y su propio escáner de puerta.
+              <p className="mt-1.5 max-w-2xl text-sm text-white/85">
+                Cada evento dispone de su propia URL (<code>/evento/nombre</code>), listado de
+                asistentes en Excel, entradas con QR personalizado y lector de acceso en puerta.
               </p>
             </div>
 
             <button
               type="button"
               onClick={() => setShowCreateForm((prev) => !prev)}
-              className="inline-flex shrink-0 items-center justify-center gap-2 rounded-2xl bg-white px-5 py-3.5 text-sm font-extrabold text-indigo-950 shadow-md transition hover:bg-indigo-50 active:scale-[0.99]"
+              className="inline-flex shrink-0 items-center justify-center gap-2 rounded-2xl bg-white px-5 py-3.5 text-sm font-bold text-[#003DA5] transition hover:bg-[#EAF1FB] active:scale-[0.99]"
             >
-              <PlusCircle className="h-5 w-5 text-indigo-600" />
+              <PlusCircle className="h-5 w-5" />
               {showCreateForm ? 'Ocultar formulario' : 'Crear nuevo evento'}
             </button>
           </div>
@@ -243,13 +269,13 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
 
         {/* Menú de creación de nuevo evento */}
         {(showCreateForm || events.length === 0) && (
-          <section className="rounded-2xl border border-indigo-200 bg-white p-5 shadow-xs sm:p-6">
-            <h3 className="flex items-center gap-2 text-lg font-bold text-slate-900">
-              <PlusCircle className="h-5 w-5 text-indigo-600" />
+          <section className="rounded-2xl border border-line bg-surface p-5 sm:p-6">
+            <h3 className="flex items-center gap-2 text-lg font-bold text-ink">
+              <PlusCircle className="h-5 w-5 text-brand-accent" />
               Crear nuevo evento
             </h3>
-            <p className="mt-1 text-sm text-slate-600">
-              Al crear el evento se generará automáticamente su web propia y entrarás directamente
+            <p className="mt-1 text-sm text-muted">
+              Al crear el evento se generará automáticamente su web propia y accederás directamente
               para cargar el Excel o añadir asistentes.
             </p>
 
@@ -258,9 +284,9 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                 <div>
                   <label
                     htmlFor="new-event-titulo"
-                    className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-slate-600"
+                    className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-muted"
                   >
-                    <Ticket className="h-3.5 w-3.5 text-indigo-500" />
+                    <Ticket className="h-3.5 w-3.5 text-brand-accent" />
                     Nombre del Evento *
                   </label>
                   <input
@@ -269,17 +295,17 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                     required
                     value={titulo}
                     onChange={(e) => setTitulo(e.target.value)}
-                    placeholder="Ej. Festival Scout Primavera 2026"
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+                    placeholder="Ej. Festival Primavera 2026"
+                    className="w-full rounded-xl border border-line bg-bg px-3.5 py-2.5 text-sm text-ink placeholder:text-muted/70 focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
                   />
                 </div>
 
                 <div>
                   <label
                     htmlFor="new-event-date"
-                    className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-slate-600"
+                    className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-muted"
                   >
-                    <Calendar className="h-3.5 w-3.5 text-indigo-500" />
+                    <Calendar className="h-3.5 w-3.5 text-brand-accent" />
                     Fecha (calendario)
                   </label>
                   <input
@@ -287,16 +313,16 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                     type="date"
                     value={eventDate}
                     onChange={(e) => setEventDate(e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+                    className="w-full rounded-xl border border-line bg-bg px-3.5 py-2.5 text-sm text-ink focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
                   />
                 </div>
 
                 <div>
                   <label
                     htmlFor="new-event-fecha"
-                    className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-slate-600"
+                    className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-muted"
                   >
-                    <Calendar className="h-3.5 w-3.5 text-indigo-500" />
+                    <Calendar className="h-3.5 w-3.5 text-brand-accent" />
                     Texto de Fecha y Hora (opcional)
                   </label>
                   <input
@@ -305,16 +331,16 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                     value={fecha}
                     onChange={(e) => setFecha(e.target.value)}
                     placeholder="Ej. 18 de Mayo · 18:30h"
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+                    className="w-full rounded-xl border border-line bg-bg px-3.5 py-2.5 text-sm text-ink placeholder:text-muted/70 focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
                   />
                 </div>
 
                 <div>
                   <label
                     htmlFor="new-event-ubicacion"
-                    className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-slate-600"
+                    className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-muted"
                   >
-                    <MapPin className="h-3.5 w-3.5 text-indigo-500" />
+                    <MapPin className="h-3.5 w-3.5 text-brand-accent" />
                     Lugar / Ubicación (opcional)
                   </label>
                   <input
@@ -323,26 +349,26 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                     value={ubicacion}
                     onChange={(e) => setUbicacion(e.target.value)}
                     placeholder="Ej. Auditorio Municipal"
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+                    className="w-full rounded-xl border border-line bg-bg px-3.5 py-2.5 text-sm text-ink placeholder:text-muted/70 focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
                   />
                 </div>
               </div>
 
-              {/* Menú de contraseña exclusiva para este evento */}
-              <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/50 p-4">
+              {/* Contraseña exclusiva para este evento */}
+              <div className="rounded-xl border border-brand-accent/25 bg-brand-soft p-4">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
                   <div className="flex-1">
                     <label
                       htmlFor="new-event-password"
-                      className="mb-1 flex items-center gap-1.5 text-xs font-bold text-indigo-950"
+                      className="mb-1 flex items-center gap-1.5 text-xs font-bold text-ink"
                     >
-                      <KeyRound className="h-4 w-4 text-indigo-600" />
+                      <KeyRound className="h-4 w-4 text-brand-accent" />
                       Contraseña exclusiva de acceso a este evento (opcional)
                     </label>
-                    <p className="mb-2 text-xs text-slate-600">
-                      Si defines una contraseña aquí, quien la escriba en la pantalla de inicio de
-                      la web entrará <strong>únicamente a este evento</strong> y no podrá ver ni
-                      cambiar a otros eventos.
+                    <p className="mb-2 text-xs text-muted">
+                      Si defines una contraseña aquí, los gestores de puerta que la introduzcan
+                      entrarán <strong>únicamente a este evento</strong> y no podrán ver ni cambiar
+                      a otros eventos.
                     </p>
                     <div className="relative">
                       <input
@@ -352,13 +378,13 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                         onChange={(e) => setAccessPassword(e.target.value)}
                         placeholder="Ej. primavera2026 (dejar vacío si solo entra el admin)"
                         autoComplete="new-password"
-                        className="w-full rounded-xl border border-indigo-200 bg-white py-2.5 pr-11 pl-3.5 font-mono text-sm font-semibold text-slate-900 placeholder:font-sans placeholder:font-normal focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+                        className="w-full rounded-xl border border-line bg-bg py-2.5 pr-11 pl-3.5 font-mono text-sm font-semibold text-ink placeholder:font-sans placeholder:font-normal placeholder:text-muted/70 focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
                       />
                       <button
                         type="button"
                         onClick={() => setShowNewPassword((prev) => !prev)}
                         aria-label={showNewPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
-                        className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                        className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-lg p-1 text-muted hover:bg-brand-soft hover:text-ink"
                       >
                         {showNewPassword ? (
                           <EyeOff className="h-4 w-4" />
@@ -372,7 +398,7 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                   <button
                     type="button"
                     onClick={generateRandomEventPassword}
-                    className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border border-indigo-300 bg-white px-3.5 py-2.5 text-xs font-bold text-indigo-700 transition hover:bg-indigo-100"
+                    className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border border-line bg-bg px-3.5 py-2.5 text-xs font-bold text-brand-accent transition hover:bg-surface"
                   >
                     <Wand2 className="h-3.5 w-3.5" />
                     Generar clave
@@ -381,8 +407,8 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
               </div>
 
               {error && (
-                <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm font-medium text-rose-800">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                <div className="flex items-start gap-2 rounded-xl border border-sem-invalid/30 bg-sem-invalid/10 px-3.5 py-2.5 text-sm font-medium text-sem-invalid">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                   <span>{error}</span>
                 </div>
               )}
@@ -391,7 +417,7 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                 <button
                   type="submit"
                   disabled={creating || !titulo.trim()}
-                  className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-6 py-3 text-sm font-extrabold text-white shadow-xs transition hover:bg-indigo-700 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-slate-300"
+                  className="inline-flex items-center gap-2 rounded-xl bg-brand px-6 py-3 text-sm font-bold text-on-brand transition hover:bg-brand-hover active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <PlusCircle className="h-4 w-4" />
                   {creating ? 'Creando evento...' : 'Crear y abrir evento'}
@@ -404,23 +430,21 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
         {/* Listado de eventos disponibles */}
         <section className="space-y-4">
           <div className="flex items-center justify-between">
-            <h3 className="text-lg font-bold text-slate-900">
+            <h3 className="text-lg font-bold text-ink">
               Eventos disponibles ({events.length})
             </h3>
           </div>
 
           {loading ? (
-            <div className="flex items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white py-16 text-sm text-slate-500">
-              <RefreshCw className="h-4 w-4 animate-spin text-indigo-600" />
+            <div className="flex items-center justify-center gap-2 rounded-2xl border border-line bg-surface py-16 text-sm text-muted">
+              <RefreshCw className="h-4 w-4 animate-spin text-brand-accent" />
               Cargando eventos...
             </div>
           ) : events.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-14 text-center">
-              <Ticket className="mx-auto h-10 w-10 text-slate-300" />
-              <p className="mt-3 text-base font-bold text-slate-700">
-                Aún no hay eventos creados
-              </p>
-              <p className="mt-1 text-sm text-slate-500">
+            <div className="rounded-2xl border border-dashed border-line bg-surface px-6 py-14 text-center">
+              <Ticket className="mx-auto h-10 w-10 text-muted/60" />
+              <p className="mt-3 text-base font-bold text-ink">Aún no hay eventos creados</p>
+              <p className="mt-1 text-sm text-muted">
                 Crea tu primer evento con el formulario de arriba para empezar a gestionar
                 asistentes y códigos QR.
               </p>
@@ -432,56 +456,62 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                   ev.stats.total > 0
                     ? Math.round((ev.stats.entered / ev.stats.total) * 100)
                     : 0;
+                const cardLogo = ev.effective_logo_url || globalLogoUrl;
                 return (
                   <article
                     key={ev.id}
-                    className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-xs transition hover:border-indigo-300 hover:shadow-md"
+                    className="flex flex-col justify-between rounded-2xl border border-line bg-surface p-5 transition hover:border-brand-accent/60"
                   >
                     <div>
                       <div className="flex items-start justify-between gap-2">
-                        <h4 className="text-lg leading-snug font-extrabold text-slate-900">
-                          {ev.titulo}
-                        </h4>
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          {ev.logo_data_url && (
+                            <BrandLogo src={cardLogo} alt={ev.titulo} size="sm" />
+                          )}
+                          <h4 className="truncate text-lg leading-snug font-bold text-ink">
+                            {ev.titulo}
+                          </h4>
+                        </div>
                         <button
                           type="button"
                           onClick={() => setDeleteTarget(ev)}
                           title="Eliminar evento"
-                          className="shrink-0 rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
+                          className="shrink-0 rounded-lg p-1.5 text-muted transition hover:bg-sem-invalid/10 hover:text-sem-invalid"
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>
                       </div>
 
                       {/* Fecha y ubicación */}
-                      <div className="mt-2 space-y-1 text-xs font-medium text-slate-500">
+                      <div className="mt-2.5 space-y-1 text-xs font-medium text-muted">
                         {ev.fecha && (
                           <p className="flex items-center gap-1.5">
-                            <Calendar className="h-3.5 w-3.5 text-indigo-500" />
+                            <Calendar className="h-3.5 w-3.5 text-brand-accent" />
                             {ev.fecha}
                           </p>
                         )}
                         {ev.ubicacion && (
                           <p className="flex items-center gap-1.5">
-                            <MapPin className="h-3.5 w-3.5 text-indigo-500" />
+                            <MapPin className="h-3.5 w-3.5 text-brand-accent" />
                             {ev.ubicacion}
                           </p>
                         )}
                       </div>
 
                       {/* Enlace propio del evento */}
-                      <div className="mt-3 flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-xs">
-                        <span className="truncate font-mono font-semibold text-slate-600">
+                      <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-line bg-bg px-3 py-2 text-xs">
+                        <span className="truncate font-mono font-semibold text-muted">
                           /evento/{ev.slug}
                         </span>
                         <button
                           type="button"
                           onClick={() => handleCopyLink(ev.slug)}
                           title="Copiar enlace directo de este evento"
-                          className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 font-bold text-indigo-700 hover:bg-indigo-100"
+                          className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 font-bold text-brand-accent hover:bg-brand-soft"
                         >
                           {copiedSlug === ev.slug ? (
                             <>
-                              <Check className="h-3.5 w-3.5 text-emerald-600" />
+                              <Check className="h-3.5 w-3.5 text-sem-valid" />
                               Copiado
                             </>
                           ) : (
@@ -493,12 +523,12 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                         </button>
                       </div>
 
-                      {/* Contraseña exclusiva del evento (visible solo para admin) */}
+                      {/* Contraseña exclusiva del evento */}
                       {ev.access_password ? (
-                        <div className="mt-2 flex items-center justify-between gap-2 rounded-xl border border-amber-200/80 bg-amber-50/70 px-3 py-2 text-xs">
+                        <div className="mt-2 flex items-center justify-between gap-2 rounded-xl border border-line bg-bg px-3 py-2 text-xs">
                           <div className="flex min-w-0 items-center gap-1.5">
-                            <KeyRound className="h-3.5 w-3.5 shrink-0 text-amber-600" />
-                            <span className="truncate font-mono font-bold text-amber-900">
+                            <KeyRound className="h-3.5 w-3.5 shrink-0 text-brand-accent" />
+                            <span className="truncate font-mono font-bold text-ink">
                               {revealedPassId === ev.id ? ev.access_password : '••••••••'}
                             </span>
                           </div>
@@ -511,7 +541,7 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                               title={
                                 revealedPassId === ev.id ? 'Ocultar clave' : 'Ver clave del evento'
                               }
-                              className="rounded-md p-1 text-amber-700 hover:bg-amber-100"
+                              className="rounded-md p-1 text-muted hover:bg-brand-soft hover:text-ink"
                             >
                               {revealedPassId === ev.id ? (
                                 <EyeOff className="h-3.5 w-3.5" />
@@ -523,10 +553,10 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                               type="button"
                               onClick={() => handleCopyEventPassword(ev.id, ev.access_password!)}
                               title="Copiar clave del evento"
-                              className="rounded-md p-1 text-amber-700 hover:bg-amber-100"
+                              className="rounded-md p-1 text-muted hover:bg-brand-soft hover:text-ink"
                             >
                               {copiedPassId === ev.id ? (
-                                <Check className="h-3.5 w-3.5 text-emerald-600" />
+                                <Check className="h-3.5 w-3.5 text-sem-valid" />
                               ) : (
                                 <Copy className="h-3.5 w-3.5" />
                               )}
@@ -534,7 +564,7 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                           </div>
                         </div>
                       ) : (
-                        <p className="mt-2 px-1 text-[11px] font-medium text-slate-400">
+                        <p className="mt-2 px-1 text-[11px] font-medium text-muted">
                           Sin clave exclusiva (solo acceso de administrador)
                         </p>
                       )}
@@ -542,17 +572,17 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                       {/* Contadores rápidos */}
                       <div className="mt-4">
                         <div className="flex items-center justify-between text-xs font-semibold">
-                          <span className="flex items-center gap-1 text-slate-600">
-                            <Users className="h-3.5 w-3.5 text-slate-400" />
+                          <span className="flex items-center gap-1 text-muted">
+                            <Users className="h-3.5 w-3.5" />
                             {ev.stats.total} asistente(s)
                           </span>
-                          <span className="text-emerald-700">
+                          <span className="text-sem-valid">
                             {ev.stats.entered} dentro ({pct}%)
                           </span>
                         </div>
-                        <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                        <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-bg">
                           <div
-                            className="h-full rounded-full bg-emerald-500 transition-all"
+                            className="h-full rounded-full bg-brand transition-all"
                             style={{ width: `${pct}%` }}
                           />
                         </div>
@@ -562,7 +592,7 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                     <button
                       type="button"
                       onClick={() => onSelectEvent(ev.slug)}
-                      className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-3 text-sm font-extrabold text-white transition hover:bg-indigo-700 active:scale-[0.99]"
+                      className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-brand px-4 py-3 text-sm font-bold text-on-brand transition hover:bg-brand-hover active:scale-[0.99]"
                     >
                       Abrir evento
                       <ArrowRight className="h-4 w-4" />
@@ -574,15 +604,25 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
           )}
         </section>
 
+        {/* Personalización de marca global (White-Label por defecto) */}
+        <BrandingSection
+          title="Personalización de marca (Logo oficial de tu empresa)"
+          description="Este logo se mostrará en la pantalla de inicio, la cabecera general, el portal de asistentes y dentro de los códigos QR de todos los eventos que no tengan un logo propio."
+          currentLogoUrl={globalLogoUrl}
+          hasCustomLogo={hasGlobalCustomLogo}
+          onUploadLogo={handleUploadGlobalLogo}
+          onResetLogo={handleResetGlobalLogo}
+        />
+
         {/* Bloque de administrador: Restablecer contraseña de un usuario asistente */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6">
+        <section className="rounded-2xl border border-line bg-surface p-5 sm:p-6">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h3 className="flex items-center gap-2 text-lg font-bold text-slate-900">
-                <Mail className="h-5 w-5 text-indigo-600" />
+              <h3 className="flex items-center gap-2 text-lg font-bold text-ink">
+                <Mail className="h-5 w-5 text-brand-accent" />
                 Restablecer contraseña de un usuario
               </h3>
-              <p className="mt-1 text-sm text-slate-600">
+              <p className="mt-1 text-sm text-muted">
                 Si un asistente olvidó la contraseña de su cuenta, introduce su correo electrónico y
                 le enviaremos un enlace seguro (válido 1 hora) para crear una nueva.
               </p>
@@ -590,10 +630,10 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
 
             {smtpStatus && (
               <span
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold ${
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold ${
                   smtpStatus.configured
-                    ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
-                    : 'bg-amber-50 text-amber-800 ring-1 ring-amber-200'
+                    ? 'border-sem-valid/30 bg-sem-valid/10 text-sem-valid'
+                    : 'border-sem-warn/30 bg-sem-warn/10 text-sem-warn'
                 }`}
               >
                 <Mail className="h-3.5 w-3.5" />
@@ -614,12 +654,12 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
               value={resetEmail}
               onChange={(e) => setResetEmail(e.target.value)}
               placeholder="Correo electrónico del usuario (ej. familia@correo.com)"
-              className="flex-1 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+              className="flex-1 rounded-xl border border-line bg-bg px-4 py-3 text-sm text-ink placeholder:text-muted/70 focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
             />
             <button
               type="submit"
               disabled={sendingReset || !resetEmail.trim()}
-              className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 py-3 text-sm font-extrabold text-white transition hover:bg-slate-800 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-slate-300"
+              className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-brand px-5 py-3 text-sm font-bold text-on-brand transition hover:bg-brand-hover active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
             >
               <Send className="h-4 w-4" />
               {sendingReset ? 'Enviando...' : 'Enviar correo de restablecimiento'}
@@ -630,19 +670,19 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
             <div
               className={`mt-4 space-y-2.5 rounded-xl border px-4 py-3 text-sm font-medium ${
                 resetResult.type === 'success'
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                  ? 'border-sem-valid/30 bg-sem-valid/10 text-ink'
                   : resetResult.type === 'warn'
-                    ? 'border-amber-200 bg-amber-50 text-amber-900'
-                    : 'border-rose-200 bg-rose-50 text-rose-900'
+                    ? 'border-sem-warn/30 bg-sem-warn/10 text-ink'
+                    : 'border-sem-invalid/30 bg-sem-invalid/10 text-sem-invalid'
               }`}
             >
               <div className="flex items-start gap-2">
                 {resetResult.type === 'success' ? (
-                  <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
+                  <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-sem-valid" />
                 ) : (
                   <AlertTriangle
                     className={`mt-0.5 h-5 w-5 shrink-0 ${
-                      resetResult.type === 'warn' ? 'text-amber-600' : 'text-rose-600'
+                      resetResult.type === 'warn' ? 'text-sem-warn' : 'text-sem-invalid'
                     }`}
                   />
                 )}
@@ -650,8 +690,8 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
               </div>
 
               {resetResult.resetUrl && (
-                <div className="flex flex-col gap-2 rounded-lg border border-amber-200 bg-white p-2.5 sm:flex-row sm:items-center sm:justify-between">
-                  <code className="truncate font-mono text-xs text-slate-700">
+                <div className="flex flex-col gap-2 rounded-lg border border-line bg-bg p-2.5 sm:flex-row sm:items-center sm:justify-between">
+                  <code className="truncate font-mono text-xs text-ink">
                     {resetResult.resetUrl}
                   </code>
                   <button
@@ -661,7 +701,7 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                       setCopiedResetLink(true);
                       setTimeout(() => setCopiedResetLink(false), 1800);
                     }}
-                    className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-700"
+                    className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-brand px-3 py-1.5 text-xs font-bold text-on-brand hover:bg-brand-hover"
                   >
                     {copiedResetLink ? (
                       <>
@@ -689,21 +729,21 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
         >
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+          <div className="w-full max-w-md rounded-2xl border border-line bg-surface p-6 shadow-2xl">
             <div className="flex items-start gap-3.5">
-              <div className="rounded-xl bg-rose-100 p-2.5 text-rose-600">
+              <div className="rounded-xl bg-sem-invalid/15 p-2.5 text-sem-invalid">
                 <AlertTriangle className="h-6 w-6" />
               </div>
               <div>
-                <h3 className="text-lg font-bold text-slate-900">
+                <h3 className="text-lg font-bold text-ink">
                   ¿Eliminar el evento &quot;{deleteTarget.titulo}&quot;?
                 </h3>
-                <p className="mt-1.5 text-sm text-slate-600">
+                <p className="mt-1.5 text-sm text-muted">
                   Se borrará el evento y sus{' '}
-                  <strong>{deleteTarget.stats.total} asistente(s)</strong> registrados de forma
-                  permanente. Esta acción no afecta a otros eventos.
+                  <strong className="text-ink">{deleteTarget.stats.total} asistente(s)</strong>{' '}
+                  registrados de forma permanente. Esta acción no afecta a otros eventos.
                 </p>
               </div>
             </div>
@@ -713,7 +753,7 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                 type="button"
                 disabled={deleting}
                 onClick={() => setDeleteTarget(null)}
-                className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                className="rounded-xl border border-line bg-bg px-4 py-2.5 text-sm font-semibold text-ink hover:bg-brand-soft"
               >
                 Cancelar
               </button>
@@ -721,7 +761,7 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                 type="button"
                 disabled={deleting}
                 onClick={handleConfirmDelete}
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-rose-700 disabled:opacity-60"
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-sem-invalid px-4 py-2.5 text-sm font-bold text-white hover:opacity-90 disabled:opacity-60"
               >
                 <Trash2 className="h-4 w-4" />
                 {deleting ? 'Eliminando...' : 'Sí, eliminar evento'}

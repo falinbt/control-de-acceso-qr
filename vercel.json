@@ -5,7 +5,7 @@
   "functions": {
     "api/index.js": {
       "maxDuration": 30,
-      "includeFiles": "node_modules/@expo-google-fonts/inter/**/*.ttf"
+      "includeFiles": "{node_modules/@expo-google-fonts/inter/**/*.ttf,public/logo.png}"
     }
   },
   "headers": [

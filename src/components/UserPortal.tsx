@@ -1,7 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import QRCode from 'qrcode';
 import {
-  QrCode,
   LogOut,
   Calendar,
   MapPin,
@@ -20,6 +18,7 @@ import {
   Trash2,
   AlertTriangle,
   FileDown,
+  Sun,
 } from 'lucide-react';
 import {
   deleteUserAccount,
@@ -29,26 +28,27 @@ import {
   verifyUserWithTicketCode,
 } from '../api';
 import type { LegalPageId, UserTicket, UserTicketsResponse } from '../types';
+import type { ThemePreference } from '../utils/theme';
+import { generateBrandedQrDataUrl } from '../utils/qr';
+import { BrandLogo, DEFAULT_LOGO_URL } from './BrandLogo';
+import { ThemeToggle } from './ThemeToggle';
 import { LegalFooter } from './LegalFooter';
 
 interface UserPortalProps {
   userEmail: string;
+  logoUrl?: string;
+  themePreference: ThemePreference;
+  onThemeChange: (next: ThemePreference) => void;
   onLogout: () => void;
   onUnauthorized: () => void;
   onOpenLegal: (page: LegalPageId) => void;
 }
 
-function getTipoBadgeClass(tipoRaw: string) {
-  const norm = tipoRaw.trim().toLowerCase();
-  if (norm === 'familia') return 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200';
-  if (norm === 'jefe') return 'bg-blue-50 text-blue-700 ring-1 ring-blue-200';
-  if (norm === 'jefa') return 'bg-purple-50 text-purple-700 ring-1 ring-purple-200';
-  if (norm === 'rover') return 'bg-rose-50 text-rose-700 ring-1 ring-rose-200';
-  return 'bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200';
-}
-
 export const UserPortal: React.FC<UserPortalProps> = ({
   userEmail,
+  logoUrl,
+  themePreference,
+  onThemeChange,
   onLogout,
   onUnauthorized,
   onOpenLegal,
@@ -59,6 +59,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
   const [qrMap, setQrMap] = useState<Record<string, string>>({});
   const [downloadingId, setDownloadingId] = useState<number | null>(null);
   const [zoomTicket, setZoomTicket] = useState<UserTicket | null>(null);
+  const [wakeLockActive, setWakeLockActive] = useState(false);
 
   // Verificación de correo / código
   const [resending, setResending] = useState(false);
@@ -96,6 +97,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
     void loadTickets();
   }, [loadTickets]);
 
+  // Generar códigos QR con Nivel H y logo de marca centrado
   useEffect(() => {
     if (!data || !data.emailVerified) {
       setQrMap({});
@@ -108,13 +110,9 @@ export const UserPortal: React.FC<UserPortalProps> = ({
       const next: Record<string, string> = {};
       for (const t of allTickets) {
         const key = `${t.id}:${t.codigo_unico}`;
+        const effectiveLogo = t.event.logo_url || logoUrl || DEFAULT_LOGO_URL;
         try {
-          next[key] = await QRCode.toDataURL(t.codigo_unico, {
-            width: 440,
-            margin: 2,
-            errorCorrectionLevel: 'M',
-            color: { dark: '#0f172a', light: '#ffffff' },
-          });
+          next[key] = await generateBrandedQrDataUrl(t.codigo_unico, effectiveLogo, 520);
         } catch {
           // ignore
         }
@@ -131,7 +129,53 @@ export const UserPortal: React.FC<UserPortalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [data]);
+  }, [data, logoUrl]);
+
+  // Screen Wake Lock API al ampliar el QR: mantiene la pantalla encendida y se libera siempre al cerrar
+  useEffect(() => {
+    if (!zoomTicket) {
+      setWakeLockActive(false);
+      return;
+    }
+
+    let sentinel: WakeLockSentinel | null = null;
+    let released = false;
+
+    async function requestLock() {
+      if (released) return;
+      if (!('wakeLock' in navigator) || !navigator.wakeLock) return;
+      try {
+        sentinel = await navigator.wakeLock.request('screen');
+        if (!released) {
+          setWakeLockActive(true);
+        }
+        sentinel.addEventListener('release', () => {
+          if (!released) setWakeLockActive(false);
+        });
+      } catch {
+        setWakeLockActive(false);
+      }
+    }
+
+    function handleVisibilityChange() {
+      if (document.visibilityState === 'visible' && !released) {
+        void requestLock();
+      }
+    }
+
+    void requestLock();
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      released = true;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (sentinel) {
+        sentinel.release().catch(() => {});
+        sentinel = null;
+      }
+      setWakeLockActive(false);
+    };
+  }, [zoomTicket]);
 
   async function handleDownloadPng(ticket: UserTicket) {
     setDownloadingId(ticket.id);
@@ -222,114 +266,119 @@ export const UserPortal: React.FC<UserPortalProps> = ({
   function renderTicketCard(ticket: UserTicket) {
     const entered = ticket.ha_entrado === 'SÍ';
     const qrSrc = qrMap[`${ticket.id}:${ticket.codigo_unico}`];
+    const ticketLogo = ticket.event.logo_url || logoUrl || DEFAULT_LOGO_URL;
 
     return (
       <article
         key={ticket.id}
-        className={`flex flex-col overflow-hidden rounded-2xl border bg-white shadow-xs transition ${
+        className={`flex flex-col overflow-hidden rounded-2xl border bg-surface transition ${
           ticket.is_expired
-            ? 'border-slate-200 opacity-90'
+            ? 'border-line opacity-85'
             : ticket.is_today
-              ? 'border-indigo-400 ring-2 ring-indigo-100'
-              : 'border-slate-200 hover:border-indigo-300 hover:shadow-md'
+              ? 'border-brand-accent ring-2 ring-brand-soft'
+              : 'border-line hover:border-brand-accent'
         }`}
       >
+        {/* Cabecera azul institucional (#003DA5) */}
         <div
-          className={`px-5 py-4 text-white ${
-            ticket.is_expired
-              ? 'bg-slate-700'
-              : 'bg-gradient-to-r from-slate-900 to-indigo-800'
+          className={`flex items-start justify-between gap-3 px-5 py-4 text-on-brand ${
+            ticket.is_expired ? 'bg-slate-600 dark:bg-slate-800' : 'bg-brand'
           }`}
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[11px] font-bold tracking-wider text-indigo-200 uppercase">
-              Entrada QR
-            </span>
-            <div className="flex items-center gap-1.5">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-bold tracking-wider text-white/80 uppercase">
+                Entrada QR
+              </span>
               {ticket.is_today && (
-                <span className="rounded-full bg-emerald-400 px-2.5 py-0.5 text-[11px] font-black text-slate-950 uppercase">
+                <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-[#003DA5] uppercase">
                   HOY
                 </span>
               )}
               {ticket.is_expired && (
-                <span className="rounded-full bg-white/15 px-2.5 py-0.5 text-[11px] font-bold text-slate-200 uppercase">
+                <span className="rounded-full bg-white/20 px-2.5 py-0.5 text-[11px] font-bold text-white uppercase">
                   Caducada
                 </span>
               )}
             </div>
+            <h3 className="mt-1 text-lg leading-snug font-bold text-white">
+              {ticket.event.titulo}
+            </h3>
+            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-white/85">
+              {(ticket.event.fecha || ticket.event.resolved_date) && (
+                <span className="inline-flex items-center gap-1">
+                  <Calendar className="h-3.5 w-3.5" />
+                  {ticket.event.fecha || ticket.event.resolved_date}
+                </span>
+              )}
+              {ticket.event.ubicacion && (
+                <span className="inline-flex items-center gap-1">
+                  <MapPin className="h-3.5 w-3.5" />
+                  {ticket.event.ubicacion}
+                </span>
+              )}
+            </div>
           </div>
-          <h3 className="mt-1 text-lg leading-snug font-black">{ticket.event.titulo}</h3>
-          <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-indigo-100/90">
-            {(ticket.event.fecha || ticket.event.resolved_date) && (
-              <span className="inline-flex items-center gap-1">
-                <Calendar className="h-3.5 w-3.5" />
-                {ticket.event.fecha || ticket.event.resolved_date}
-              </span>
-            )}
-            {ticket.event.ubicacion && (
-              <span className="inline-flex items-center gap-1">
-                <MapPin className="h-3.5 w-3.5" />
-                {ticket.event.ubicacion}
-              </span>
-            )}
-          </div>
+
+          <BrandLogo src={ticketLogo} size="sm" className="border-white/20" />
         </div>
 
+        {/* Estado semántico de acceso */}
         <div
-          className={`flex items-center justify-between gap-2 border-b px-5 py-2.5 text-xs font-bold ${
+          className={`flex items-center justify-between gap-2 border-b border-line px-5 py-2.5 text-xs font-bold ${
             entered
-              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              ? 'bg-sem-valid/12 text-sem-valid'
               : ticket.is_expired
-                ? 'border-slate-200 bg-slate-100 text-slate-600'
-                : 'border-amber-200 bg-amber-50 text-amber-800'
+                ? 'bg-bg text-muted'
+                : 'bg-brand-soft text-brand-accent'
           }`}
         >
           <span className="inline-flex items-center gap-1.5">
             {entered ? (
               <>
-                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
                 Ya accediste al recinto
               </>
             ) : ticket.is_expired ? (
               <>
-                <Clock className="h-4 w-4 shrink-0 text-slate-500" />
+                <Clock className="h-4 w-4 shrink-0" />
                 No utilizada (evento pasado)
               </>
             ) : (
               <>
-                <Clock className="h-4 w-4 shrink-0 text-amber-600" />
+                <Clock className="h-4 w-4 shrink-0" />
                 Pendiente de acceso (lista para usar)
               </>
             )}
           </span>
           {entered && ticket.hora_entrada && (
-            <span className="rounded-md bg-emerald-100 px-2 py-0.5 font-mono text-emerald-900">
+            <span className="rounded-md bg-sem-valid/15 px-2 py-0.5 font-mono">
               {ticket.hora_entrada}
             </span>
           )}
         </div>
 
+        {/* Cuerpo de la tarjeta */}
         <div className="flex flex-1 flex-col items-center gap-4 p-5 sm:flex-row sm:items-center sm:justify-between">
           <div className="w-full min-w-0 flex-1 space-y-2 text-center sm:text-left">
-            <span
-              className={`inline-flex rounded-lg px-2.5 py-1 text-xs font-extrabold ${getTipoBadgeClass(ticket.tipo_entrada)}`}
-            >
+            <span className="inline-flex rounded-lg bg-brand-soft px-2.5 py-1 text-xs font-bold text-brand-accent">
               {ticket.tipo_entrada}
             </span>
-            <p className="break-words text-xl leading-tight font-black text-slate-900">
+            <p className="break-words text-xl leading-tight font-bold text-ink">
               {ticket.nombre} {ticket.apellidos}
             </p>
-            <p className="font-mono text-xs font-bold text-slate-500">
-              Código: <span className="text-slate-800">{ticket.codigo_unico}</span>
+            <p className="font-mono text-xs text-muted">
+              Código: <strong className="text-ink">{ticket.codigo_unico}</strong>
             </p>
           </div>
 
+          {/* QR siempre sobre lienzo blanco puro #FFFFFF (incluso en modo oscuro) */}
           <div className="flex shrink-0 flex-col items-center">
             <button
               type="button"
               onClick={() => setZoomTicket(ticket)}
-              title="Ampliar QR para enseñar en puerta"
-              className="group relative rounded-xl border border-slate-200 bg-white p-2 shadow-xs transition hover:border-indigo-400"
+              title="Ampliar QR a pantalla completa para enseñar en puerta"
+              className="group relative rounded-xl border border-line bg-white p-2 transition hover:border-brand-accent"
             >
               {qrSrc ? (
                 <img
@@ -338,24 +387,25 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                   className="h-36 w-36 object-contain"
                 />
               ) : (
-                <div className="flex h-36 w-36 items-center justify-center bg-slate-100 text-xs text-slate-400">
+                <div className="flex h-36 w-36 items-center justify-center bg-white text-xs text-slate-400">
                   Cargando QR...
                 </div>
               )}
-              <span className="absolute right-1.5 bottom-1.5 rounded-md bg-slate-900/80 p-1 text-white opacity-85 transition group-hover:bg-indigo-600">
+              <span className="absolute right-1.5 bottom-1.5 rounded-md bg-[#003DA5] p-1 text-white shadow-xs">
                 <Maximize2 className="h-3.5 w-3.5" />
               </span>
             </button>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 border-t border-slate-100 bg-slate-50/70 px-5 py-3">
+        {/* Botones de acción */}
+        <div className="flex items-center gap-2 border-t border-line bg-bg px-5 py-3">
           <button
             type="button"
             onClick={() => setZoomTicket(ticket)}
-            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-700 transition hover:bg-slate-100"
+            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-line bg-surface px-3 py-2.5 text-xs font-bold text-ink transition hover:bg-brand-soft"
           >
-            <Maximize2 className="h-4 w-4" />
+            <Maximize2 className="h-4 w-4 text-brand-accent" />
             Ampliar QR
           </button>
 
@@ -363,7 +413,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
             type="button"
             disabled={downloadingId === ticket.id}
             onClick={() => void handleDownloadPng(ticket)}
-            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-2.5 text-xs font-extrabold text-white shadow-xs transition hover:bg-indigo-700 active:scale-[0.99] disabled:opacity-60"
+            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-brand px-3 py-2.5 text-xs font-bold text-on-brand transition hover:bg-brand-hover active:scale-[0.99] disabled:opacity-60"
           >
             <Download className="h-4 w-4" />
             {downloadingId === ticket.id ? 'Descargando...' : 'Descargar PNG'}
@@ -374,31 +424,28 @@ export const UserPortal: React.FC<UserPortalProps> = ({
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900">
-      {/* Cabecera del portal de asistente */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-md">
-        <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
+    <div className="flex min-h-screen flex-col bg-bg text-ink">
+      {/* Cabecera */}
+      <header className="sticky top-0 z-30 border-b border-line bg-bg/95 backdrop-blur-md">
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-sm">
-              <QrCode className="h-6 w-6" />
-            </div>
+            <BrandLogo src={logoUrl} size="sm" />
             <div className="min-w-0">
-              <h1 className="text-base leading-tight font-black tracking-tight text-slate-900 sm:text-lg">
+              <h1 className="text-base leading-tight font-bold tracking-tight text-ink sm:text-lg">
                 Mis Entradas QR
               </h1>
-              <p className="truncate font-mono text-xs font-medium text-slate-500">
-                {userEmail}
-              </p>
+              <p className="truncate font-mono text-xs text-muted">{userEmail}</p>
             </div>
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            <ThemeToggle preference={themePreference} onChange={onThemeChange} compact />
             <button
               type="button"
               onClick={() => void loadTickets()}
               disabled={loading}
               title="Actualizar estado de mis entradas"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-surface px-3 py-2 text-xs font-bold text-ink transition hover:bg-brand-soft disabled:opacity-50"
             >
               <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
               <span className="hidden sm:inline">Actualizar</span>
@@ -406,7 +453,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
             <button
               type="button"
               onClick={onLogout}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600 transition hover:bg-rose-50 hover:text-rose-700"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-surface px-3 py-2 text-xs font-bold text-muted transition hover:border-sem-invalid/40 hover:text-sem-invalid"
             >
               <LogOut className="h-4 w-4" />
               Salir
@@ -417,32 +464,31 @@ export const UserPortal: React.FC<UserPortalProps> = ({
 
       <main className="mx-auto w-full max-w-5xl flex-1 space-y-8 px-4 py-6 sm:px-6 sm:py-8">
         {error && (
-          <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm font-medium text-rose-800">
+          <div className="rounded-2xl border border-sem-invalid/30 bg-sem-invalid/10 p-4 text-sm font-medium text-sem-invalid">
             {error}
           </div>
         )}
 
         {loading && !data ? (
-          <div className="flex items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white py-16 text-sm text-slate-500">
-            <RefreshCw className="h-5 w-5 animate-spin text-indigo-600" />
+          <div className="flex items-center justify-center gap-2 rounded-2xl border border-line bg-surface py-16 text-sm text-muted">
+            <RefreshCw className="h-5 w-5 animate-spin text-brand-accent" />
             Cargando tus entradas...
           </div>
         ) : data && !data.emailVerified ? (
-          /* Bloqueo de seguridad anti-suplantación hasta verificar propiedad del correo */
-          <section className="rounded-3xl border-2 border-amber-300 bg-white p-6 shadow-sm sm:p-8">
+          <section className="rounded-3xl border border-sem-warn/40 bg-surface p-6 sm:p-8">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
-              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-amber-100 text-amber-700">
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-sem-warn/15 text-sem-warn">
                 <ShieldAlert className="h-7 w-7" />
               </div>
               <div className="flex-1 space-y-3">
-                <h2 className="text-xl font-black text-slate-900">
+                <h2 className="text-xl font-bold text-ink">
                   Verifica tu correo electrónico para ver tus entradas
                 </h2>
-                <p className="text-sm leading-relaxed text-slate-600">
+                <p className="text-sm leading-relaxed text-muted">
                   Para proteger tus datos personales (RGPD) y evitar que nadie más pueda abrir tus
                   códigos QR conociendo solo tu correo{' '}
-                  <strong className="font-mono text-slate-800">{userEmail}</strong>, necesitamos
-                  confirmar que eres el titular de esta dirección.
+                  <strong className="font-mono text-ink">{userEmail}</strong>, necesitamos confirmar
+                  que eres el titular de esta dirección.
                 </p>
 
                 {data.smtpConfigured && (
@@ -451,12 +497,12 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                       type="button"
                       disabled={resending}
                       onClick={() => void handleResendEmail()}
-                      className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-indigo-700 disabled:opacity-60"
+                      className="inline-flex items-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-sm font-bold text-on-brand hover:bg-brand-hover disabled:opacity-60"
                     >
                       <Mail className="h-4 w-4" />
                       {resending ? 'Reenviando...' : 'Reenviar correo de verificación'}
                     </button>
-                    <span className="text-xs text-slate-500">
+                    <span className="text-xs text-muted">
                       Revisa tu bandeja de entrada o carpeta de spam.
                     </span>
                   </div>
@@ -464,13 +510,13 @@ export const UserPortal: React.FC<UserPortalProps> = ({
 
                 <form
                   onSubmit={handleVerifyByCode}
-                  className="mt-4 rounded-2xl border border-slate-200 bg-slate-50 p-4"
+                  className="mt-4 rounded-2xl border border-line bg-bg p-4"
                 >
                   <label
                     htmlFor="verify-ticket-code-input"
-                    className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-slate-700"
+                    className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-ink"
                   >
-                    <KeyRound className="h-4 w-4 text-indigo-600" />
+                    <KeyRound className="h-4 w-4 text-brand-accent" />
                     {data.smtpConfigured
                       ? '¿Tienes ya un código de entrada? También puedes verificar al instante:'
                       : 'Verifica tu cuenta al instante introduciendo uno de tus códigos de entrada:'}
@@ -482,12 +528,12 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                       value={verifyCode}
                       onChange={(e) => setVerifyCode(e.target.value)}
                       placeholder="Ej. EVT-8F3K9A"
-                      className="flex-1 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm font-bold text-slate-900 uppercase placeholder:font-sans placeholder:font-normal placeholder:normal-case focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+                      className="flex-1 rounded-xl border border-line bg-surface px-3.5 py-2.5 font-mono text-sm font-bold text-ink uppercase placeholder:font-sans placeholder:font-normal placeholder:normal-case focus:border-brand-accent focus:ring-2 focus:ring-brand-soft focus:outline-none"
                     />
                     <button
                       type="submit"
                       disabled={verifyingCode || !verifyCode.trim()}
-                      className="rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-bold text-white hover:bg-slate-800 disabled:bg-slate-300"
+                      className="rounded-xl bg-brand px-4 py-2.5 text-sm font-bold text-on-brand hover:bg-brand-hover disabled:opacity-45"
                     >
                       {verifyingCode ? 'Comprobando...' : 'Verificar cuenta'}
                     </button>
@@ -498,8 +544,8 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                   <div
                     className={`rounded-xl border px-3.5 py-2.5 text-sm font-medium ${
                       verifyNotice.type === 'success'
-                        ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                        : 'border-rose-200 bg-rose-50 text-rose-900'
+                        ? 'border-sem-valid/30 bg-sem-valid/10 text-sem-valid'
+                        : 'border-sem-invalid/30 bg-sem-invalid/10 text-sem-invalid'
                     }`}
                   >
                     {verifyNotice.message}
@@ -509,20 +555,20 @@ export const UserPortal: React.FC<UserPortalProps> = ({
             </div>
           </section>
         ) : data && data.counts.total === 0 ? (
-          <div className="rounded-3xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center shadow-xs">
-            <Ticket className="mx-auto h-12 w-12 text-slate-300" />
-            <h2 className="mt-4 text-xl font-extrabold text-slate-800">
+          <div className="rounded-3xl border border-dashed border-line bg-surface px-6 py-16 text-center">
+            <Ticket className="mx-auto h-12 w-12 text-muted/40" />
+            <h2 className="mt-4 text-xl font-bold text-ink">
               Todavía no tienes entradas asignadas
             </h2>
-            <p className="mx-auto mt-2 max-w-md text-sm text-slate-500">
+            <p className="mx-auto mt-2 max-w-md text-sm text-muted">
               Cuando el organizador añada tu correo{' '}
-              <strong className="font-mono text-slate-700">{userEmail}</strong> a algún evento,
-              tus entradas con código QR aparecerán aquí automáticamente.
+              <strong className="font-mono text-ink">{userEmail}</strong> a algún evento, tus
+              entradas con código QR aparecerán aquí automáticamente.
             </p>
             <button
               type="button"
               onClick={() => void loadTickets()}
-              className="mt-6 inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-indigo-700"
+              className="mt-6 inline-flex items-center gap-2 rounded-xl bg-brand px-5 py-2.5 text-sm font-bold text-on-brand hover:bg-brand-hover"
             >
               <RefreshCw className="h-4 w-4" />
               Comprobar de nuevo
@@ -532,40 +578,34 @@ export const UserPortal: React.FC<UserPortalProps> = ({
           data && (
             <>
               <section className="grid grid-cols-3 gap-3">
-                <div className="rounded-2xl border border-indigo-200 bg-white p-4 text-center shadow-xs">
-                  <p className="text-xs font-semibold text-indigo-600">Próximas</p>
-                  <p className="mt-1 text-3xl font-black text-slate-900">
-                    {data.counts.upcoming}
-                  </p>
+                <div className="rounded-2xl border border-line bg-surface p-4 text-center">
+                  <p className="text-xs font-semibold text-brand-accent">Próximas</p>
+                  <p className="mt-1 text-3xl font-bold text-ink">{data.counts.upcoming}</p>
                 </div>
-                <div className="rounded-2xl border border-emerald-200 bg-white p-4 text-center shadow-xs">
-                  <p className="text-xs font-semibold text-emerald-700">Ya accedidas</p>
-                  <p className="mt-1 text-3xl font-black text-emerald-700">
-                    {data.counts.entered}
-                  </p>
+                <div className="rounded-2xl border border-line bg-surface p-4 text-center">
+                  <p className="text-xs font-semibold text-sem-valid">Ya accedidas</p>
+                  <p className="mt-1 text-3xl font-bold text-sem-valid">{data.counts.entered}</p>
                 </div>
-                <div className="rounded-2xl border border-slate-200 bg-white p-4 text-center shadow-xs">
-                  <p className="text-xs font-semibold text-slate-500">Caducadas</p>
-                  <p className="mt-1 text-3xl font-black text-slate-700">
-                    {data.counts.expired}
-                  </p>
+                <div className="rounded-2xl border border-line bg-surface p-4 text-center">
+                  <p className="text-xs font-semibold text-muted">Caducadas</p>
+                  <p className="mt-1 text-3xl font-bold text-muted">{data.counts.expired}</p>
                 </div>
               </section>
 
-              {/* SECCIÓN 1: PRÓXIMAS ENTRADAS (ORDENADAS POR FECHA ASCENDENTE) */}
+              {/* SECCIÓN 1: PRÓXIMAS ENTRADAS */}
               <section className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="flex items-center gap-2 text-xl font-black text-slate-900">
-                    <Sparkles className="h-5 w-5 text-indigo-600" />
+                  <h2 className="flex items-center gap-2 text-xl font-bold text-ink">
+                    <Sparkles className="h-5 w-5 text-brand-accent" />
                     Próximas entradas ({data.upcoming.length})
                   </h2>
-                  <span className="text-xs font-medium text-slate-500">
+                  <span className="text-xs text-muted">
                     Ordenadas de la más cercana a la más lejana
                   </span>
                 </div>
 
                 {data.upcoming.length === 0 ? (
-                  <div className="rounded-2xl border border-slate-200 bg-white px-5 py-8 text-center text-sm text-slate-500">
+                  <div className="rounded-2xl border border-line bg-surface px-5 py-8 text-center text-sm text-muted">
                     No tienes entradas para eventos próximos en este momento.
                   </div>
                 ) : (
@@ -577,18 +617,16 @@ export const UserPortal: React.FC<UserPortalProps> = ({
 
               {/* SECCIÓN 2: ENTRADAS CADUCADAS */}
               <section className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-6">
-                  <h2 className="flex items-center gap-2 text-xl font-black text-slate-700">
-                    <History className="h-5 w-5 text-slate-500" />
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-6">
+                  <h2 className="flex items-center gap-2 text-xl font-bold text-muted">
+                    <History className="h-5 w-5" />
                     Entradas caducadas ({data.expired.length})
                   </h2>
-                  <span className="text-xs font-medium text-slate-500">
-                    Eventos de fechas anteriores
-                  </span>
+                  <span className="text-xs text-muted">Eventos de fechas anteriores</span>
                 </div>
 
                 {data.expired.length === 0 ? (
-                  <div className="rounded-2xl border border-slate-200 bg-white px-5 py-8 text-center text-sm text-slate-500">
+                  <div className="rounded-2xl border border-line bg-surface px-5 py-8 text-center text-sm text-muted">
                     No tienes entradas caducadas todavía.
                   </div>
                 ) : (
@@ -601,14 +639,14 @@ export const UserPortal: React.FC<UserPortalProps> = ({
           )
         )}
 
-        {/* Sección RGPD: Descargar mis datos y Eliminar cuenta en cascada */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6">
+        {/* Sección RGPD */}
+        <section className="rounded-2xl border border-line bg-surface p-5 sm:p-6">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h2 className="text-base font-bold text-slate-900">
+              <h2 className="text-base font-bold text-ink">
                 Privacidad y gestión de tu cuenta (RGPD)
               </h2>
-              <p className="mt-1 text-xs text-slate-500">
+              <p className="mt-1 text-xs text-muted">
                 Puedes descargar una copia de tus datos personales o eliminar definitivamente tu
                 cuenta y todas las entradas asociadas a tu correo.
               </p>
@@ -617,9 +655,9 @@ export const UserPortal: React.FC<UserPortalProps> = ({
               <a
                 href="/api/user/export-data"
                 download
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-bg px-3.5 py-2.5 text-xs font-bold text-ink transition hover:bg-brand-soft"
               >
-                <FileDown className="h-4 w-4 text-indigo-600" />
+                <FileDown className="h-4 w-4 text-brand-accent" />
                 Descargar mis datos (JSON)
               </a>
               <button
@@ -629,7 +667,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                   setDeleteError(null);
                   setShowDeleteModal(true);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-bold text-rose-700 transition hover:bg-rose-100"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-sem-invalid/30 bg-sem-invalid/10 px-3.5 py-2.5 text-xs font-bold text-sem-invalid transition hover:bg-sem-invalid/15"
               >
                 <Trash2 className="h-4 w-4" />
                 Eliminar mi cuenta y mis datos
@@ -641,58 +679,77 @@ export const UserPortal: React.FC<UserPortalProps> = ({
 
       <LegalFooter onOpenLegal={onOpenLegal} />
 
-      {/* Modal QR ampliado */}
+      {/* VISTA AMPLIADA DE ALTA LUMINANCIA A PANTALLA COMPLETA (Lienzo #FFFFFF + Screen Wake Lock) */}
       {zoomTicket && (
         <div
           role="dialog"
           aria-modal="true"
-          onClick={() => setZoomTicket(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-xs"
+          aria-label="Pase QR ampliado"
+          className="fixed inset-0 z-50 flex flex-col items-center justify-between bg-[#FFFFFF] p-5 text-[#0B1F44] sm:p-8"
         >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-3xl bg-white p-6 text-center shadow-2xl"
-          >
-            <div className="flex items-center justify-between">
-              <span
-                className={`rounded-lg px-2.5 py-1 text-xs font-extrabold ${getTipoBadgeClass(zoomTicket.tipo_entrada)}`}
-              >
-                {zoomTicket.tipo_entrada}
-              </span>
-              <button
-                type="button"
-                onClick={() => setZoomTicket(null)}
-                className="rounded-xl p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-800"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
+          {/* Cabecera del pase a pantalla completa */}
+          <div className="flex w-full max-w-md items-center justify-between">
+            <BrandLogo
+              src={zoomTicket.event.logo_url || logoUrl || DEFAULT_LOGO_URL}
+              size="sm"
+              className="border-[#DCE4F2]"
+            />
+            <button
+              type="button"
+              onClick={() => setZoomTicket(null)}
+              aria-label="Cerrar pase QR"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#DCE4F2] bg-[#F7F9FC] px-3.5 py-2 text-xs font-bold text-[#0B1F44] hover:bg-[#EAF1FB]"
+            >
+              <X className="h-4 w-4" />
+              Cerrar
+            </button>
+          </div>
 
-            <p className="mt-3 text-xs font-bold tracking-wide text-indigo-600 uppercase">
+          {/* Tarjeta central blanca de máximo contraste */}
+          <div className="my-auto flex w-full max-w-md flex-col items-center text-center">
+            <span className="rounded-lg bg-[#EAF1FB] px-3 py-1 text-xs font-bold tracking-wide text-[#003DA5] uppercase">
+              {zoomTicket.tipo_entrada}
+            </span>
+            <p className="mt-2.5 text-xs font-bold tracking-wider text-[#526480] uppercase">
               {zoomTicket.event.titulo}
             </p>
-            <h3 className="mt-1 text-2xl font-black text-slate-900">
+            <h3 className="mt-1 text-2xl font-bold text-[#0B1F44] sm:text-3xl">
               {zoomTicket.nombre} {zoomTicket.apellidos}
             </h3>
 
-            <div className="mx-auto mt-5 flex justify-center rounded-2xl border-2 border-slate-200 bg-white p-3">
+            {/* QR grande sobre blanco puro con quiet zone generosa */}
+            <div className="mt-6 rounded-3xl border-2 border-[#DCE4F2] bg-[#FFFFFF] p-4 shadow-sm">
               {qrMap[`${zoomTicket.id}:${zoomTicket.codigo_unico}`] && (
                 <img
                   src={qrMap[`${zoomTicket.id}:${zoomTicket.codigo_unico}`]}
                   alt={`QR ${zoomTicket.codigo_unico}`}
-                  className="h-64 w-64 object-contain"
+                  className="h-72 w-72 object-contain sm:h-80 sm:w-80"
                 />
               )}
             </div>
 
-            <p className="mt-4 inline-block rounded-xl bg-slate-900 px-5 py-2 font-mono text-lg font-extrabold tracking-widest text-white">
+            <p className="mt-5 rounded-xl bg-[#003DA5] px-6 py-2.5 font-mono text-xl font-bold tracking-widest text-white">
               {zoomTicket.codigo_unico}
             </p>
 
-            <p className="mt-3 text-xs font-medium text-slate-500">
-              {zoomTicket.ha_entrado === 'SÍ'
-                ? `✅ Ya accediste al recinto a las ${zoomTicket.hora_entrada}`
-                : 'Sube el brillo de tu móvil y enseña este QR en la puerta'}
+            {zoomTicket.ha_entrado === 'SÍ' && (
+              <p className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-[#16A34A]/15 px-3.5 py-1 text-xs font-bold text-[#16A34A]">
+                <CheckCircle2 className="h-4 w-4" />
+                Ya accediste al recinto a las {zoomTicket.hora_entrada}
+              </p>
+            )}
+          </div>
+
+          {/* Aviso discreto de brillo + estado Wake Lock */}
+          <div className="w-full max-w-md rounded-2xl border border-[#DCE4F2] bg-[#F7F9FC] px-4 py-3 text-center text-xs text-[#526480]">
+            <p className="inline-flex items-center justify-center gap-1.5 font-semibold text-[#0B1F44]">
+              <Sun className="h-4 w-4 text-[#003DA5]" />
+              {wakeLockActive
+                ? 'Pantalla bloqueada activa (no se apagará)'
+                : 'Modo pase de máxima luminosidad'}
+            </p>
+            <p className="mt-0.5 text-[11px]">
+              Si el lector tarda en enfocar, sube el brillo de tu móvil al 100 %.
             </p>
           </div>
         </div>
@@ -703,24 +760,24 @@ export const UserPortal: React.FC<UserPortalProps> = ({
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
         >
           <form
             onSubmit={handleConfirmDeleteAccount}
-            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl"
+            className="w-full max-w-md rounded-2xl border border-line bg-surface p-6 shadow-2xl"
           >
             <div className="flex items-start gap-3.5">
-              <div className="rounded-xl bg-rose-100 p-2.5 text-rose-600">
+              <div className="rounded-xl bg-sem-invalid/15 p-2.5 text-sem-invalid">
                 <AlertTriangle className="h-6 w-6" />
               </div>
               <div>
-                <h3 className="text-lg font-bold text-slate-900">
+                <h3 className="text-lg font-bold text-ink">
                   ¿Eliminar tu cuenta y todos tus datos?
                 </h3>
-                <p className="mt-1.5 text-sm text-slate-600">
-                  Esta acción es <strong>irreversible</strong>: se borrará tu cuenta ({userEmail}),
-                  tus tokens de sesión y, si tu cuenta está verificada, todas tus entradas QR
-                  asociadas en la base de datos.
+                <p className="mt-1.5 text-sm text-muted">
+                  Esta acción es <strong className="text-ink">irreversible</strong>: se borrará tu
+                  cuenta ({userEmail}), tus tokens de sesión y, si tu cuenta está verificada, todas
+                  tus entradas QR asociadas en la base de datos.
                 </p>
               </div>
             </div>
@@ -728,7 +785,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
             <div className="mt-4">
               <label
                 htmlFor="delete-account-password"
-                className="mb-1 block text-xs font-bold text-slate-700"
+                className="mb-1 block text-xs font-bold text-ink"
               >
                 Confirma tu contraseña actual para continuar:
               </label>
@@ -739,12 +796,12 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                 value={deletePassword}
                 onChange={(e) => setDeletePassword(e.target.value)}
                 placeholder="Tu contraseña actual..."
-                className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-rose-500 focus:bg-white focus:ring-2 focus:ring-rose-200 focus:outline-none"
+                className="w-full rounded-xl border border-line bg-bg px-3.5 py-2.5 text-sm font-semibold text-ink focus:border-sem-invalid focus:outline-none"
               />
             </div>
 
             {deleteError && (
-              <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800">
+              <div className="mt-3 rounded-xl border border-sem-invalid/30 bg-sem-invalid/10 px-3 py-2 text-xs font-semibold text-sem-invalid">
                 {deleteError}
               </div>
             )}
@@ -754,14 +811,14 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                 type="button"
                 disabled={deletingAccount}
                 onClick={() => setShowDeleteModal(false)}
-                className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                className="rounded-xl border border-line bg-bg px-4 py-2.5 text-sm font-semibold text-ink hover:bg-brand-soft"
               >
                 Cancelar
               </button>
               <button
                 type="submit"
                 disabled={deletingAccount || !deletePassword}
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-rose-700 disabled:opacity-60"
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-sem-invalid px-4 py-2.5 text-sm font-bold text-white hover:opacity-90 disabled:opacity-60"
               >
                 <Trash2 className="h-4 w-4" />
                 {deletingAccount ? 'Eliminando...' : 'Sí, eliminar definitivamente'}

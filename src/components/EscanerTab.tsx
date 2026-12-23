@@ -11,7 +11,6 @@ import {
   VolumeX,
   RefreshCw,
   Clock,
-  ShieldCheck,
 } from 'lucide-react';
 import type { ScanResponse, Stats } from '../types';
 import { scanCode } from '../api';
@@ -21,9 +20,12 @@ import {
   playDuplicateWarningBeep,
   playErrorBeep,
 } from '../utils/audio';
+import { BrandLogo } from './BrandLogo';
 
 interface EscanerTabProps {
   eventSlug: string;
+  eventTitle?: string;
+  logoUrl?: string;
   stats: Stats;
   onScanCompleted: (stats: Stats) => void;
 }
@@ -39,6 +41,8 @@ const SCANNER_ELEMENT_ID = 'qr-reader-viewport';
 
 export const EscanerTab: React.FC<EscanerTabProps> = ({
   eventSlug,
+  eventTitle,
+  logoUrl,
   stats,
   onScanCompleted,
 }) => {
@@ -128,7 +132,6 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
           }
         }
 
-        // Pausa obligatoria de 2,5 segundos tras lectura exitosa o duplicada (y breve protección para cámara)
         if (
           result.status === 'ALLOWED' ||
           result.status === 'ALREADY_USED' ||
@@ -183,7 +186,6 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
         const html5QrCode = new Html5Qrcode(SCANNER_ELEMENT_ID);
         scannerRef.current = html5QrCode;
 
-        // Listar cámaras disponibles para permitir cambio si hay varias
         try {
           const devices = await Html5Qrcode.getCameras();
           if (isMountedRef.current && Array.isArray(devices)) {
@@ -231,7 +233,7 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
           msg.toLowerCase().includes('https')
         ) {
           setCameraError(
-            'El navegador requiere HTTPS para usar la cámara. Accede mediante https:// usando la IP local mostrada en la terminal.'
+            'El navegador requiere HTTPS para usar la cámara. Accede mediante https:// para activar el lector.'
           );
         } else {
           setCameraError(
@@ -277,31 +279,31 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
     <div className="mx-auto max-w-3xl space-y-5">
       {/* Barra rápida de aforo en directo */}
       <div className="grid grid-cols-3 gap-3">
-        <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-center shadow-xs">
-          <p className="text-xs font-semibold text-slate-500">Total</p>
-          <p className="text-2xl font-black text-slate-900">{stats.total}</p>
+        <div className="rounded-2xl border border-line bg-surface px-4 py-3 text-center">
+          <p className="text-xs font-semibold text-muted">Total</p>
+          <p className="text-2xl font-extrabold text-ink">{stats.total}</p>
         </div>
-        <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 px-4 py-3 text-center shadow-xs">
-          <p className="text-xs font-semibold text-emerald-700">Han entrado</p>
-          <p className="text-2xl font-black text-emerald-700">{stats.entered}</p>
+        <div className="rounded-2xl border border-sem-valid/30 bg-surface px-4 py-3 text-center">
+          <p className="text-xs font-semibold text-sem-valid">Han entrado</p>
+          <p className="text-2xl font-extrabold text-sem-valid">{stats.entered}</p>
         </div>
-        <div className="rounded-2xl border border-amber-200 bg-amber-50/50 px-4 py-3 text-center shadow-xs">
-          <p className="text-xs font-semibold text-amber-700">Pendientes</p>
-          <p className="text-2xl font-black text-amber-700">{stats.pending}</p>
+        <div className="rounded-2xl border border-sem-warn/30 bg-surface px-4 py-3 text-center">
+          <p className="text-xs font-semibold text-sem-warn">Pendientes</p>
+          <p className="text-2xl font-extrabold text-sem-warn">{stats.pending}</p>
         </div>
       </div>
 
-      {/* ALERTA VISUAL GRANDE DE RESULTADO */}
+      {/* ALERTA VISUAL GRANDE DE RESULTADO (colores semánticos estrictos: #16A34A / #DC2626 / #D97706) */}
       {lastResult && (
         <section
           role="alert"
           aria-live="assertive"
           className={`rounded-3xl border-4 p-6 shadow-lg transition-all ${
             lastResult.status === 'ALLOWED'
-              ? 'border-emerald-500 bg-emerald-600 text-white'
+              ? 'border-[#15803D] bg-[#16A34A] text-white'
               : lastResult.status === 'ALREADY_USED'
-                ? 'border-orange-400 bg-gradient-to-br from-orange-600 to-rose-600 text-white'
-                : 'border-rose-400 bg-rose-600 text-white'
+                ? 'border-[#B91C1C] bg-[#DC2626] text-white'
+                : 'border-[#B91C1C] bg-[#DC2626] text-white'
           }`}
         >
           {lastResult.status === 'ALLOWED' && lastResult.attendee && (
@@ -316,10 +318,10 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
                 {lastResult.attendee.nombre} {lastResult.attendee.apellidos}
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                <span className="rounded-xl bg-white/20 px-4 py-1.5 text-base font-extrabold backdrop-blur-xs">
-                  {lastResult.attendee.tipo_entrada || 'General'}
+                <span className="rounded-xl bg-white/20 px-4 py-1.5 text-base font-extrabold">
+                  {lastResult.attendee.tipo_entrada || 'Familia'}
                 </span>
-                <span className="rounded-xl bg-emerald-950/35 px-4 py-1.5 font-mono text-base font-bold">
+                <span className="rounded-xl bg-black/25 px-4 py-1.5 font-mono text-base font-bold">
                   {lastResult.attendee.codigo_unico}
                 </span>
                 <span className="inline-flex items-center gap-1.5 rounded-xl bg-white/15 px-3.5 py-1.5 font-mono text-sm font-semibold">
@@ -341,20 +343,20 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
               <p className="text-2xl font-extrabold sm:text-3xl">
                 {lastResult.attendee.nombre} {lastResult.attendee.apellidos}
               </p>
-              <div className="mx-auto max-w-md rounded-2xl bg-black/25 px-4 py-3 text-base font-bold">
+              <div className="mx-auto max-w-md rounded-2xl bg-[#D97706] px-4 py-3 text-base font-bold text-white">
                 <p>
                   Primera entrada registrada a las:{' '}
-                  <span className="font-mono text-xl underline decoration-white/60 underline-offset-4">
+                  <span className="font-mono text-xl underline decoration-white/70 underline-offset-4">
                     {lastResult.attendee.hora_entrada || 'Hora no registrada'}
                   </span>
                 </p>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-2 text-sm font-bold">
-                <span className="rounded-xl bg-white/20 px-3.5 py-1.5 font-mono">
+                <span className="rounded-xl bg-black/25 px-3.5 py-1.5 font-mono">
                   Código: {lastResult.attendee.codigo_unico}
                 </span>
                 <span className="rounded-xl bg-white/15 px-3.5 py-1.5">
-                  {lastResult.attendee.tipo_entrada || 'General'}
+                  {lastResult.attendee.tipo_entrada || 'Familia'}
                 </span>
               </div>
             </div>
@@ -368,7 +370,7 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
                   CÓDIGO NO ENCONTRADO EN LA LISTA
                 </h2>
               </div>
-              <p className="font-mono text-lg font-bold text-rose-100">
+              <p className="font-mono text-lg font-bold text-white/90">
                 Código leído: {lastResult.code}
               </p>
             </div>
@@ -378,7 +380,7 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
           {cooldownRemaining > 0 && (
             <div className="mt-4">
               <div className="mb-1 flex items-center justify-between text-xs font-bold text-white/90">
-                <span>Pausa antiduplicado activa (retira el papel)</span>
+                <span>Pausa antiduplicado activa (retira la entrada)</span>
                 <span>{(cooldownRemaining / 1000).toFixed(1)} s</span>
               </div>
               <div className="h-2 w-full overflow-hidden rounded-full bg-black/25">
@@ -393,11 +395,16 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
       )}
 
       {/* Panel de Cámara */}
-      <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3.5 sm:px-5">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="h-5 w-5 text-indigo-600" />
-            <h2 className="text-base font-bold text-slate-900">Escáner de Cámara QR</h2>
+      <section className="overflow-hidden rounded-2xl border border-line bg-surface">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3.5 sm:px-5">
+          <div className="flex min-w-0 items-center gap-3">
+            <BrandLogo src={logoUrl} alt={eventTitle || 'Logo organizador'} size="sm" />
+            <div className="min-w-0">
+              <h2 className="truncate text-base font-bold text-ink">Escáner de Cámara QR</h2>
+              {eventTitle && (
+                <p className="truncate text-xs text-muted">Puerta de acceso · {eventTitle}</p>
+              )}
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -409,8 +416,8 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
               }}
               className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition ${
                 soundEnabled
-                  ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
-                  : 'border-slate-300 bg-slate-100 text-slate-600'
+                  ? 'border-brand-accent/30 bg-brand-soft text-brand-accent'
+                  : 'border-line bg-bg text-muted'
               }`}
             >
               {soundEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
@@ -421,7 +428,7 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
               <button
                 type="button"
                 onClick={() => void stopCamera()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-rose-700"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-sem-invalid px-3.5 py-2 text-xs font-bold text-white hover:opacity-90"
               >
                 <CameraOff className="h-4 w-4" />
                 Detener cámara
@@ -431,7 +438,7 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
                 type="button"
                 disabled={cameraStarting}
                 onClick={() => void startCamera(selectedCameraId || undefined)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-brand px-3.5 py-2 text-xs font-bold text-on-brand hover:bg-brand-hover disabled:opacity-60"
               >
                 {cameraStarting ? (
                   <RefreshCw className="h-4 w-4 animate-spin" />
@@ -446,8 +453,8 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
 
         {/* Selector de cámara si hay varias disponibles */}
         {cameras.length > 1 && (
-          <div className="flex items-center gap-2 border-b border-slate-100 bg-slate-50 px-4 py-2.5 text-xs">
-            <label htmlFor="camera-select" className="font-semibold text-slate-600">
+          <div className="flex items-center gap-2 border-b border-line bg-bg px-4 py-2.5 text-xs">
+            <label htmlFor="camera-select" className="font-semibold text-muted">
               Cámara:
             </label>
             <select
@@ -458,7 +465,7 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
                 setSelectedCameraId(nextId);
                 void startCamera(nextId || undefined);
               }}
-              className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800"
+              className="flex-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs font-medium text-ink"
             >
               <option value="">Automática (trasera prioritaria)</option>
               {cameras.map((cam) => (
@@ -471,8 +478,8 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
         )}
 
         {/* Prueba rápida de los 3 tonos diferenciados */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-4 py-2 text-xs">
-          <span className="font-semibold text-slate-500">Probar tonos de aviso:</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-bg px-4 py-2 text-xs">
+          <span className="font-semibold text-muted">Probar tonos de aviso:</span>
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
@@ -480,7 +487,7 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
                 unlockAudio();
                 playSuccessBeep();
               }}
-              className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-bold text-emerald-700 hover:bg-emerald-100"
+              className="rounded-lg border border-sem-valid/35 bg-sem-valid/10 px-2.5 py-1 font-bold text-sem-valid hover:bg-sem-valid/20"
             >
               ✓ Permitido
             </button>
@@ -490,7 +497,7 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
                 unlockAudio();
                 playDuplicateWarningBeep();
               }}
-              className="rounded-lg border border-orange-200 bg-orange-50 px-2.5 py-1 font-bold text-orange-700 hover:bg-orange-100"
+              className="rounded-lg border border-sem-warn/35 bg-sem-warn/10 px-2.5 py-1 font-bold text-sem-warn hover:bg-sem-warn/20"
             >
               ⚠ Duplicado
             </button>
@@ -500,7 +507,7 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
                 unlockAudio();
                 playErrorBeep();
               }}
-              className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 font-bold text-rose-700 hover:bg-rose-100"
+              className="rounded-lg border border-sem-invalid/35 bg-sem-invalid/10 px-2.5 py-1 font-bold text-sem-invalid hover:bg-sem-invalid/20"
             >
               ✕ No encontrado
             </button>
@@ -508,17 +515,17 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
         </div>
 
         {/* Visor de cámara */}
-        <div className="relative bg-slate-950 p-3 sm:p-4">
+        <div className="relative bg-[#0A0F1A] p-3 sm:p-4">
           <div
             id={SCANNER_ELEMENT_ID}
-            className="mx-auto min-h-[260px] w-full max-w-md overflow-hidden rounded-xl bg-slate-900"
+            className="mx-auto min-h-[260px] w-full max-w-md overflow-hidden rounded-xl bg-[#121A2B]"
           />
 
           {!cameraActive && !cameraStarting && (
-            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center p-6 text-center text-slate-300">
-              <Camera className="h-12 w-12 text-slate-500" />
-              <p className="mt-2 text-sm font-semibold">Cámara en pausa</p>
-              <p className="mt-1 text-xs text-slate-400">
+            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center p-6 text-center text-[#CBD5E1]">
+              <Camera className="h-12 w-12 text-[#526480]" />
+              <p className="mt-2 text-sm font-semibold text-white">Cámara en pausa</p>
+              <p className="mt-1 text-xs text-[#CBD5E1]">
                 Pulsa &quot;Activar cámara&quot; para escanear códigos QR en tiempo real.
               </p>
             </div>
@@ -526,7 +533,7 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
         </div>
 
         {cameraError && (
-          <div className="border-t border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-900">
+          <div className="border-t border-sem-warn/30 bg-sem-warn/10 px-4 py-3 text-xs font-medium text-ink">
             {cameraError}
           </div>
         )}
@@ -534,13 +541,13 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
         {/* Entrada manual debajo de la cámara */}
         <form
           onSubmit={handleManualSubmit}
-          className="border-t border-slate-200 bg-slate-50/70 p-4 sm:p-5"
+          className="border-t border-line bg-bg p-4 sm:p-5"
         >
           <label
             htmlFor="manual-code-input"
-            className="mb-2 flex items-center gap-1.5 text-sm font-bold text-slate-800"
+            className="mb-2 flex items-center gap-1.5 text-sm font-bold text-ink"
           >
-            <Keyboard className="h-4 w-4 text-indigo-600" />
+            <Keyboard className="h-4 w-4 text-brand-accent" />
             Validación manual (escribe o pega el Código Único y pulsa Enter)
           </label>
           <div className="flex flex-col gap-2.5 sm:flex-row">
@@ -552,12 +559,12 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
               placeholder="Ej. EVT-8F3K9A"
               autoComplete="off"
               autoCapitalize="characters"
-              className="flex-1 rounded-xl border-2 border-slate-300 bg-white px-4 py-3.5 font-mono text-base font-bold text-slate-900 uppercase placeholder:font-sans placeholder:font-normal placeholder:normal-case placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+              className="flex-1 rounded-xl border border-line bg-surface px-4 py-3.5 font-mono text-base font-bold text-ink uppercase placeholder:font-sans placeholder:font-normal placeholder:normal-case placeholder:text-muted/70 focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
             />
             <button
               type="submit"
               disabled={!manualCode.trim() || validatingManual}
-              className="rounded-xl bg-indigo-600 px-6 py-3.5 text-base font-extrabold text-white shadow-xs transition hover:bg-indigo-700 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-slate-300"
+              className="rounded-xl bg-brand px-6 py-3.5 text-base font-bold text-on-brand transition hover:bg-brand-hover active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
             >
               {validatingManual ? 'Validando...' : 'Validar código'}
             </button>
@@ -567,11 +574,11 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
 
       {/* Historial de últimos escaneos de la sesión */}
       {history.length > 0 && (
-        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5">
-          <h3 className="text-xs font-bold tracking-wider text-slate-500 uppercase">
+        <section className="rounded-2xl border border-line bg-surface p-4 sm:p-5">
+          <h3 className="text-xs font-bold tracking-wider text-muted uppercase">
             Últimos escaneos en este dispositivo
           </h3>
-          <ul className="mt-3 divide-y divide-slate-100">
+          <ul className="mt-3 divide-y divide-line">
             {history.map((item) => (
               <li
                 key={item.id}
@@ -579,28 +586,28 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
               >
                 <div className="flex items-center gap-2.5">
                   {item.result.status === 'ALLOWED' && (
-                    <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-extrabold text-emerald-800">
+                    <span className="rounded-full bg-sem-valid/15 px-2.5 py-0.5 text-xs font-extrabold text-sem-valid">
                       PERMITIDO
                     </span>
                   )}
                   {item.result.status === 'ALREADY_USED' && (
-                    <span className="rounded-full bg-orange-100 px-2.5 py-0.5 text-xs font-extrabold text-orange-800">
+                    <span className="rounded-full bg-sem-warn/15 px-2.5 py-0.5 text-xs font-extrabold text-sem-warn">
                       DUPLICADO
                     </span>
                   )}
                   {item.result.status === 'NOT_FOUND' && (
-                    <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-xs font-extrabold text-rose-800">
+                    <span className="rounded-full bg-sem-invalid/15 px-2.5 py-0.5 text-xs font-extrabold text-sem-invalid">
                       NO VÁLIDO
                     </span>
                   )}
-                  <span className="font-semibold text-slate-800">
+                  <span className="font-semibold text-ink">
                     {item.result.attendee
                       ? `${item.result.attendee.nombre} ${item.result.attendee.apellidos}`
                       : 'Código desconocido'}
                   </span>
                 </div>
-                <div className="flex items-center gap-3 font-mono text-xs text-slate-500">
-                  <span className="font-bold text-slate-700">{item.result.code}</span>
+                <div className="flex items-center gap-3 font-mono text-xs text-muted">
+                  <span className="font-bold text-ink">{item.result.code}</span>
                   <span>{item.timestamp}</span>
                 </div>
               </li>

@@ -1,8 +1,71 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* =========================================================
+   TOKENS GLOBALES DE TEMA (Modo Claro y Modo Oscuro)
+   Paleta corporativa minimalista: Azul institucional #003DA5
+   ========================================================= */
+:root {
+  --bg-main: #FFFFFF;
+  --bg-surface: #F7F9FC;
+  --brand-primary: #003DA5;
+  --brand-hover: #002B75;
+  --brand-accent: #003DA5;
+  --brand-soft: #EAF1FB;
+  --border-subtle: #DCE4F2;
+  --text-primary: #0B1F44;
+  --text-secondary: #526480;
+  --text-on-brand: #FFFFFF;
+
+  /* Estados semánticos exclusivos para control de accesos */
+  --sem-valid: #16A34A;
+  --sem-invalid: #DC2626;
+  --sem-warn: #D97706;
+}
+
+.dark {
+  --bg-main: #0A0F1A;
+  --bg-surface: #121A2B;
+  --brand-primary: #003DA5;
+  --brand-hover: #002B75;
+  --brand-accent: #2E6BE6;
+  --brand-soft: rgba(0, 61, 165, 0.22);
+  --border-subtle: #1E2B45;
+  --text-primary: #FFFFFF;
+  --text-secondary: #CBD5E1;
+  --text-on-brand: #FFFFFF;
+
+  --sem-valid: #16A34A;
+  --sem-invalid: #DC2626;
+  --sem-warn: #D97706;
+}
+
+@theme inline {
+  --color-bg: var(--bg-main);
+  --color-surface: var(--bg-surface);
+  --color-brand: var(--brand-primary);
+  --color-brand-hover: var(--brand-hover);
+  --color-brand-accent: var(--brand-accent);
+  --color-brand-soft: var(--brand-soft);
+  --color-line: var(--border-subtle);
+  --color-ink: var(--text-primary);
+  --color-muted: var(--text-secondary);
+  --color-on-brand: var(--text-on-brand);
+  --color-sem-valid: var(--sem-valid);
+  --color-sem-invalid: var(--sem-invalid);
+  --color-sem-warn: var(--sem-warn);
+}
 
 @layer base {
+  html {
+    background-color: var(--bg-main);
+    color: var(--text-primary);
+  }
   body {
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+    background-color: var(--bg-main);
+    color: var(--text-primary);
+    transition: background-color 150ms ease, color 150ms ease;
   }
 }
 
@@ -12,10 +75,9 @@
   height: 3.4cm;
   min-width: 3.4cm;
   min-height: 3.4cm;
-  image-rendering: pixelated;
 }
 
-/* Estilos optimizados para impresión A4 */
+/* Estilos optimizados para impresión A4 (siempre fondo blanco puro incluso en modo oscuro) */
 @media print {
   @page {
     size: A4 portrait;
@@ -23,9 +85,10 @@
   }
 
   html,
+  html.dark,
   body {
     background: #ffffff !important;
-    color: #000000 !important;
+    color: #0B1F44 !important;
     margin: 0 !important;
     padding: 0 !important;
     -webkit-print-color-adjust: exact !important;
@@ -57,10 +120,11 @@
   .ticket-card {
     break-inside: avoid !important;
     page-break-inside: avoid !important;
-    border: 1.5pt dashed #64748b !important;
+    border: 1.5pt dashed #526480 !important;
     border-radius: 0 !important;
     box-shadow: none !important;
     background: #ffffff !important;
+    color: #0B1F44 !important;
     padding: 4.5mm !important;
     min-height: 66mm !important;
     box-sizing: border-box !important;

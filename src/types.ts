@@ -24,6 +24,8 @@ export interface EventItem {
   event_date: string;
   resolved_date: string;
   ubicacion: string;
+  logo_data_url?: string;
+  effective_logo_url?: string;
   created_at: string;
   has_password?: boolean;
   access_password?: string;
@@ -90,6 +92,7 @@ export interface UserTicket {
     event_date: string;
     resolved_date: string;
     ubicacion: string;
+    logo_url?: string;
   };
 }
 

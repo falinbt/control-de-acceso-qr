@@ -5,6 +5,9 @@ import express from 'express';
 import multer from 'multer';
 import archiver from 'archiver';
 import {
+  getGlobalBrandLogo,
+  setGlobalBrandLogo,
+  setEventLogoBySlug,
   listEvents,
   getEventBySlug,
   findEventByAccessPassword,
@@ -94,6 +97,51 @@ const upload = multer({
   },
 });
 
+const ALLOWED_LOGO_MIMES = new Map([
+  ['.png', 'image/png'],
+  ['.jpg', 'image/jpeg'],
+  ['.jpeg', 'image/jpeg'],
+  ['.webp', 'image/webp'],
+  ['.svg', 'image/svg+xml'],
+]);
+
+const logoUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 2 * 1024 * 1024 }, // 2 MB máx
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    if (!ALLOWED_LOGO_MIMES.has(ext)) {
+      cb(new Error('Formato de logo no admitido. Usa PNG, JPG, WEBP o SVG (máx. 2 MB).'));
+      return;
+    }
+    cb(null, true);
+  },
+});
+
+function convertLogoFileToDataUrl(file) {
+  const ext = path.extname(file.originalname || '').toLowerCase();
+  const mime = ALLOWED_LOGO_MIMES.get(ext);
+  if (!mime) {
+    throw new Error('Formato de logo no admitido.');
+  }
+
+  let buf = file.buffer;
+  if (mime === 'image/svg+xml') {
+    // Sanitización básica anti-XSS para archivos SVG subidos
+    const rawSvg = buf
+      .toString('utf8')
+      .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
+      .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/javascript:/gi, '');
+    if (!/<svg[\s>]/i.test(rawSvg)) {
+      throw new Error('El archivo SVG no es válido.');
+    }
+    buf = Buffer.from(rawSvg, 'utf8');
+  }
+
+  return `data:${mime};base64,${buf.toString('base64')}`;
+}
+
 function sanitizeFilenamePart(str) {
   return String(str || '')
     .trim()
@@ -177,6 +225,49 @@ async function resolveEventMiddleware(req, res, next) {
     res.status(500).json({ error: err.message || 'Error al cargar el evento.' });
   }
 }
+
+// --- MARCA PERSONALIZADA (WHITE-LABEL) ---
+
+app.get('/api/brand', async (_req, res) => {
+  try {
+    const customLogo = await getGlobalBrandLogo();
+    res.json({
+      logoUrl: customLogo || '/logo.png',
+      hasCustomLogo: Boolean(customLogo),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Error al obtener la configuración de marca.' });
+  }
+});
+
+app.post('/api/brand/logo', requireAuth, requireAdmin, (req, res) => {
+  logoUpload.single('logo')(req, res, async (uploadErr) => {
+    if (uploadErr) {
+      res.status(400).json({ error: uploadErr.message || 'Error al subir el logo (máx. 2 MB).' });
+      return;
+    }
+    if (!req.file) {
+      res.status(400).json({ error: 'Debes seleccionar una imagen de logo (PNG, JPG, WEBP o SVG).' });
+      return;
+    }
+    try {
+      const dataUrl = convertLogoFileToDataUrl(req.file);
+      await setGlobalBrandLogo(dataUrl);
+      res.json({ ok: true, logoUrl: dataUrl, hasCustomLogo: true });
+    } catch (err) {
+      res.status(400).json({ error: err.message || 'No se pudo guardar el logo.' });
+    }
+  });
+});
+
+app.delete('/api/brand/logo', requireAuth, requireAdmin, async (_req, res) => {
+  try {
+    await setGlobalBrandLogo('');
+    res.json({ ok: true, logoUrl: '/logo.png', hasCustomLogo: false });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Error al restaurar el logo por defecto.' });
+  }
+});
 
 // --- RUTAS PÚBLICAS (SALUD Y AUTENTICACIÓN) ---
 
@@ -564,6 +655,7 @@ app.get('/api/user/tickets/:id/png', requireAuth, requireUser, async (req, res) 
       titulo: ticket.event.titulo,
       fecha: ticket.event.fecha,
       ubicacion: ticket.event.ubicacion,
+      logoUrl: ticket.event.logo_url,
     });
 
     const namePart =
@@ -839,6 +931,35 @@ app.post('/api/events/:slug/scan', requireAuth, resolveEventMiddleware, async (r
   }
 });
 
+app.post('/api/events/:slug/logo', requireAuth, resolveEventMiddleware, (req, res) => {
+  logoUpload.single('logo')(req, res, async (uploadErr) => {
+    if (uploadErr) {
+      res.status(400).json({ error: uploadErr.message || 'Error al subir el logo (máx. 2 MB).' });
+      return;
+    }
+    if (!req.file) {
+      res.status(400).json({ error: 'Debes seleccionar una imagen de logo (PNG, JPG, WEBP o SVG).' });
+      return;
+    }
+    try {
+      const dataUrl = convertLogoFileToDataUrl(req.file);
+      const updated = await setEventLogoBySlug(req.event.slug, dataUrl);
+      res.json({ ok: true, event: updated });
+    } catch (err) {
+      res.status(400).json({ error: err.message || 'No se pudo guardar el logo del evento.' });
+    }
+  });
+});
+
+app.delete('/api/events/:slug/logo', requireAuth, resolveEventMiddleware, async (req, res) => {
+  try {
+    const updated = await setEventLogoBySlug(req.event.slug, '');
+    res.json({ ok: true, event: updated });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Error al restaurar el logo del evento.' });
+  }
+});
+
 app.get('/api/events/:slug/qr-zip', requireAuth, resolveEventMiddleware, async (req, res) => {
   try {
     const attendees = await getAllAttendees(req.event.id);
@@ -858,6 +979,7 @@ app.get('/api/events/:slug/qr-zip', requireAuth, resolveEventMiddleware, async (
         typeof req.query.ubicacion === 'string'
           ? req.query.ubicacion
           : req.event.ubicacion,
+      logoUrl: req.event.effective_logo_url,
     };
 
     const zipBuffer = await buildQrZipBuffer(attendees, eventSettings);

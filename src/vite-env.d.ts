@@ -14,4 +14,9 @@ declare module 'qrcode' {
     text: string,
     options?: QRCodeToDataURLOptions
   ): Promise<string>;
+  export function toCanvas(
+    canvas: HTMLCanvasElement,
+    text: string,
+    options?: QRCodeToDataURLOptions
+  ): Promise<void>;
 }

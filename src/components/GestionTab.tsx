@@ -32,15 +32,6 @@ interface GestionTabProps {
 
 const PRESET_TICKET_TYPES = ['Familia', 'Jefe', 'Jefa', 'Rover'] as const;
 
-function getTipoBadgeClass(tipoRaw: string) {
-  const norm = tipoRaw.trim().toLowerCase();
-  if (norm === 'familia') return 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200';
-  if (norm === 'jefe') return 'bg-blue-50 text-blue-700 ring-1 ring-blue-200';
-  if (norm === 'jefa') return 'bg-purple-50 text-purple-700 ring-1 ring-purple-200';
-  if (norm === 'rover') return 'bg-rose-50 text-rose-700 ring-1 ring-rose-200';
-  return 'bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200';
-}
-
 export const GestionTab: React.FC<GestionTabProps> = ({
   eventSlug,
   attendees,
@@ -228,65 +219,61 @@ export const GestionTab: React.FC<GestionTabProps> = ({
     <div className="space-y-6">
       {/* Panel superior de contadores en tiempo real */}
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+        <div className="rounded-2xl border border-line bg-surface p-5">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-semibold text-slate-500">Total asistentes</span>
-            <div className="rounded-xl bg-indigo-50 p-2.5 text-indigo-600">
+            <span className="text-sm font-semibold text-muted">Total asistentes</span>
+            <div className="rounded-xl bg-brand-soft p-2.5 text-brand-accent">
               <Users className="h-5 w-5" />
             </div>
           </div>
-          <p className="mt-3 text-4xl font-extrabold tracking-tight text-slate-900">
-            {stats.total}
-          </p>
-          <p className="mt-1 text-xs text-slate-500">Registrados en la base de datos local</p>
+          <p className="mt-3 text-4xl font-extrabold tracking-tight text-ink">{stats.total}</p>
+          <p className="mt-1 text-xs text-muted">Registrados en este evento</p>
         </div>
 
-        <div className="rounded-2xl border border-emerald-200 bg-white p-5 shadow-xs">
+        <div className="rounded-2xl border border-sem-valid/30 bg-surface p-5">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-semibold text-emerald-700">Han entrado</span>
-            <div className="rounded-xl bg-emerald-50 p-2.5 text-emerald-600">
+            <span className="text-sm font-semibold text-sem-valid">Han entrado</span>
+            <div className="rounded-xl bg-sem-valid/15 p-2.5 text-sem-valid">
               <CheckCircle2 className="h-5 w-5" />
             </div>
           </div>
           <div className="mt-3 flex items-baseline gap-2">
-            <p className="text-4xl font-extrabold tracking-tight text-emerald-700">
-              {stats.entered}
-            </p>
-            <span className="text-sm font-semibold text-emerald-600">({progressPercent}%)</span>
+            <p className="text-4xl font-extrabold tracking-tight text-sem-valid">{stats.entered}</p>
+            <span className="text-sm font-semibold text-sem-valid">({progressPercent}%)</span>
           </div>
-          <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-emerald-100">
+          <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-bg">
             <div
-              className="h-full rounded-full bg-emerald-600 transition-all duration-300"
+              className="h-full rounded-full bg-sem-valid transition-all duration-300"
               style={{ width: `${progressPercent}%` }}
             />
           </div>
         </div>
 
-        <div className="rounded-2xl border border-amber-200 bg-white p-5 shadow-xs">
+        <div className="rounded-2xl border border-sem-warn/30 bg-surface p-5">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-semibold text-amber-700">Pendientes</span>
-            <div className="rounded-xl bg-amber-50 p-2.5 text-amber-600">
+            <span className="text-sm font-semibold text-sem-warn">Pendientes</span>
+            <div className="rounded-xl bg-sem-warn/15 p-2.5 text-sem-warn">
               <Clock className="h-5 w-5" />
             </div>
           </div>
-          <p className="mt-3 text-4xl font-extrabold tracking-tight text-amber-700">
+          <p className="mt-3 text-4xl font-extrabold tracking-tight text-sem-warn">
             {stats.pending}
           </p>
-          <p className="mt-1 text-xs text-slate-500">Aún no han pasado el control de acceso</p>
+          <p className="mt-1 text-xs text-muted">Aún no han pasado el control de acceso</p>
         </div>
       </section>
 
       {/* Zona de carga y exportación Excel */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6">
+      <section className="rounded-2xl border border-line bg-surface p-5 sm:p-6">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
           <div>
-            <h2 className="flex items-center gap-2 text-lg font-bold text-slate-900">
-              <FileSpreadsheet className="h-5 w-5 text-indigo-600" />
+            <h2 className="flex items-center gap-2 text-lg font-bold text-ink">
+              <FileSpreadsheet className="h-5 w-5 text-brand-accent" />
               Importar y Exportar Excel (.xlsx)
             </h2>
-            <p className="mt-1 text-sm text-slate-600">
+            <p className="mt-1 text-sm text-muted">
               Columnas requeridas:{' '}
-              <code className="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-semibold text-slate-800">
+              <code className="rounded bg-bg px-1.5 py-0.5 text-xs font-semibold text-ink">
                 Nombre, Apellidos, Email, Tipo_Entrada, Codigo_Unico, Ha_Entrado, Hora_Entrada
               </code>
             </p>
@@ -296,9 +283,9 @@ export const GestionTab: React.FC<GestionTabProps> = ({
             <a
               href="/api/attendees/template"
               download
-              className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 active:scale-[0.99]"
+              className="inline-flex items-center justify-center gap-2 rounded-xl border border-line bg-bg px-4 py-2.5 text-sm font-semibold text-ink transition hover:bg-brand-soft active:scale-[0.99]"
             >
-              <FileSpreadsheet className="h-4 w-4 text-slate-500" />
+              <FileSpreadsheet className="h-4 w-4 text-brand-accent" />
               Plantilla (.xlsx)
             </a>
 
@@ -309,10 +296,10 @@ export const GestionTab: React.FC<GestionTabProps> = ({
               onClick={(e) => {
                 if (stats.total === 0) e.preventDefault();
               }}
-              className={`inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold text-white shadow-xs transition active:scale-[0.99] ${
+              className={`inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold text-on-brand transition active:scale-[0.99] ${
                 stats.total === 0
-                  ? 'cursor-not-allowed bg-slate-300'
-                  : 'bg-emerald-600 hover:bg-emerald-700'
+                  ? 'cursor-not-allowed bg-brand opacity-40'
+                  : 'bg-brand hover:bg-brand-hover'
               }`}
             >
               <Download className="h-4 w-4" />
@@ -323,7 +310,7 @@ export const GestionTab: React.FC<GestionTabProps> = ({
               type="button"
               disabled={stats.total === 0}
               onClick={() => setShowClearModal(true)}
-              className="inline-flex items-center justify-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm font-semibold text-rose-700 transition hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-45"
+              className="inline-flex items-center justify-center gap-2 rounded-xl border border-sem-invalid/30 bg-sem-invalid/10 px-4 py-2.5 text-sm font-semibold text-sem-invalid transition hover:bg-sem-invalid/15 disabled:cursor-not-allowed disabled:opacity-45"
             >
               <Trash2 className="h-4 w-4" />
               Reiniciar lista
@@ -333,27 +320,27 @@ export const GestionTab: React.FC<GestionTabProps> = ({
 
         {/* Selector de modo si ya existen asistentes */}
         {stats.total > 0 && (
-          <div className="mt-4 flex flex-wrap items-center gap-3 rounded-xl bg-slate-50 px-3.5 py-2.5 text-sm">
-            <span className="font-semibold text-slate-700">Al subir un nuevo archivo:</span>
-            <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-700">
+          <div className="mt-4 flex flex-wrap items-center gap-3 rounded-xl border border-line bg-bg px-3.5 py-2.5 text-sm">
+            <span className="font-semibold text-ink">Al subir un nuevo archivo:</span>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-muted">
               <input
                 type="radio"
                 name="uploadMode"
                 value="merge"
                 checked={uploadMode === 'merge'}
                 onChange={() => setUploadMode('merge')}
-                className="accent-indigo-600"
+                className="accent-brand"
               />
               Añadir / actualizar asistentes
             </label>
-            <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-700">
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-muted">
               <input
                 type="radio"
                 name="uploadMode"
                 value="replace"
                 checked={uploadMode === 'replace'}
                 onChange={() => setUploadMode('replace')}
-                className="accent-indigo-600"
+                className="accent-brand"
               />
               Reemplazar toda la lista actual
             </label>
@@ -371,8 +358,8 @@ export const GestionTab: React.FC<GestionTabProps> = ({
           onClick={() => !uploading && fileInputRef.current?.click()}
           className={`mt-4 flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-8 text-center transition ${
             dragActive
-              ? 'border-indigo-500 bg-indigo-50/70'
-              : 'border-slate-300 bg-slate-50/60 hover:border-indigo-400 hover:bg-indigo-50/30'
+              ? 'border-brand-accent bg-brand-soft'
+              : 'border-line bg-bg hover:border-brand-accent hover:bg-brand-soft/60'
           }`}
         >
           <input
@@ -382,21 +369,22 @@ export const GestionTab: React.FC<GestionTabProps> = ({
             onChange={handleFileInput}
             className="hidden"
           />
-          <div className="rounded-2xl bg-indigo-100 p-3 text-indigo-700">
+          <div className="rounded-2xl bg-brand-soft p-3 text-brand-accent">
             {uploading ? (
               <RefreshCw className="h-6 w-6 animate-spin" />
             ) : (
               <Upload className="h-6 w-6" />
             )}
           </div>
-          <p className="mt-3 text-base font-bold text-slate-900">
+          <p className="mt-3 text-base font-bold text-ink">
             {uploading
               ? 'Procesando archivo Excel...'
               : 'Haz clic o arrastra tu archivo Excel (.xlsx) aquí'}
           </p>
-          <p className="mt-1 text-xs text-slate-500">
-            Si <strong>Codigo_Unico</strong> está vacío se generará automáticamente (ej. EVT-8F3K9A)
-            y <strong>Ha_Entrado</strong> vacío pasará a <strong>NO</strong>.
+          <p className="mt-1 text-xs text-muted">
+            Si <strong className="text-ink">Codigo_Unico</strong> está vacío se generará
+            automáticamente (ej. EVT-8F3K9A) y <strong className="text-ink">Ha_Entrado</strong>{' '}
+            vacío pasará a <strong className="text-ink">NO</strong>.
           </p>
         </div>
 
@@ -405,14 +393,14 @@ export const GestionTab: React.FC<GestionTabProps> = ({
           <div
             className={`mt-4 flex items-start gap-2.5 rounded-xl border px-4 py-3 text-sm font-medium ${
               feedback.type === 'success'
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                : 'border-rose-200 bg-rose-50 text-rose-900'
+                ? 'border-sem-valid/30 bg-sem-valid/10 text-ink'
+                : 'border-sem-invalid/30 bg-sem-invalid/10 text-sem-invalid'
             }`}
           >
             {feedback.type === 'success' ? (
-              <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
+              <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-sem-valid" />
             ) : (
-              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-sem-invalid" />
             )}
             <span>{feedback.message}</span>
           </div>
@@ -420,13 +408,13 @@ export const GestionTab: React.FC<GestionTabProps> = ({
       </section>
 
       {/* Sección para añadir asistentes manualmente sin borrar el Excel */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6">
+      <section className="rounded-2xl border border-line bg-surface p-5 sm:p-6">
         <div className="mb-4">
-          <h2 className="flex items-center gap-2 text-lg font-bold text-slate-900">
-            <UserPlus className="h-5 w-5 text-indigo-600" />
+          <h2 className="flex items-center gap-2 text-lg font-bold text-ink">
+            <UserPlus className="h-5 w-5 text-brand-accent" />
             Añadir asistente manualmente
           </h2>
-          <p className="mt-1 text-sm text-slate-600">
+          <p className="mt-1 text-sm text-muted">
             Añade personas nuevas de última hora directamente a la lista actual sin borrar ni volver
             a subir el Excel. Si dejas el código vacío se generará uno automáticamente.
           </p>
@@ -437,7 +425,7 @@ export const GestionTab: React.FC<GestionTabProps> = ({
             <div>
               <label
                 htmlFor="manual-nombre"
-                className="mb-1 block text-xs font-semibold text-slate-600"
+                className="mb-1 block text-xs font-semibold text-muted"
               >
                 Nombre *
               </label>
@@ -451,14 +439,14 @@ export const GestionTab: React.FC<GestionTabProps> = ({
                   setManualForm((prev) => ({ ...prev, nombre: e.target.value }))
                 }
                 placeholder="Ej. María"
-                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+                className="w-full rounded-xl border border-line bg-bg px-3.5 py-2.5 text-sm text-ink placeholder:text-muted/70 focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
               />
             </div>
 
             <div>
               <label
                 htmlFor="manual-apellidos"
-                className="mb-1 block text-xs font-semibold text-slate-600"
+                className="mb-1 block text-xs font-semibold text-muted"
               >
                 Apellidos
               </label>
@@ -470,14 +458,14 @@ export const GestionTab: React.FC<GestionTabProps> = ({
                   setManualForm((prev) => ({ ...prev, apellidos: e.target.value }))
                 }
                 placeholder="Ej. García Ruiz"
-                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+                className="w-full rounded-xl border border-line bg-bg px-3.5 py-2.5 text-sm text-ink placeholder:text-muted/70 focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
               />
             </div>
 
             <div>
               <label
                 htmlFor="manual-email"
-                className="mb-1 block text-xs font-semibold text-slate-600"
+                className="mb-1 block text-xs font-semibold text-muted"
               >
                 Email (opcional)
               </label>
@@ -489,14 +477,14 @@ export const GestionTab: React.FC<GestionTabProps> = ({
                   setManualForm((prev) => ({ ...prev, email: e.target.value }))
                 }
                 placeholder="maria@ejemplo.es"
-                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+                className="w-full rounded-xl border border-line bg-bg px-3.5 py-2.5 text-sm text-ink placeholder:text-muted/70 focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
               />
             </div>
 
             <div>
               <label
                 htmlFor="manual-tipo"
-                className="mb-1 block text-xs font-semibold text-slate-600"
+                className="mb-1 block text-xs font-semibold text-muted"
               >
                 Tipo de Entrada
               </label>
@@ -511,7 +499,7 @@ export const GestionTab: React.FC<GestionTabProps> = ({
                       setManualForm((prev) => ({ ...prev, tipo_entrada: e.target.value }))
                     }
                     placeholder="Escribe el tipo..."
-                    className="min-w-0 flex-1 rounded-xl border border-indigo-400 bg-white px-3 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+                    className="min-w-0 flex-1 rounded-xl border border-brand-accent bg-bg px-3 py-2.5 text-sm text-ink focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
                   />
                   <button
                     type="button"
@@ -519,7 +507,7 @@ export const GestionTab: React.FC<GestionTabProps> = ({
                       setIsCustomTipo(false);
                       setManualForm((prev) => ({ ...prev, tipo_entrada: 'Familia' }));
                     }}
-                    className="shrink-0 rounded-xl border border-slate-300 bg-slate-100 px-2.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-200"
+                    className="shrink-0 rounded-xl border border-line bg-bg px-2.5 py-2 text-xs font-bold text-ink hover:bg-brand-soft"
                   >
                     Lista
                   </button>
@@ -532,7 +520,7 @@ export const GestionTab: React.FC<GestionTabProps> = ({
                     onChange={(e) =>
                       setManualForm((prev) => ({ ...prev, tipo_entrada: e.target.value }))
                     }
-                    className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-medium text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+                    className="min-w-0 flex-1 rounded-xl border border-line bg-bg px-3 py-2.5 text-sm font-medium text-ink focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
                   >
                     {PRESET_TICKET_TYPES.map((tipo) => (
                       <option key={tipo} value={tipo}>
@@ -547,7 +535,7 @@ export const GestionTab: React.FC<GestionTabProps> = ({
                       setManualForm((prev) => ({ ...prev, tipo_entrada: '' }));
                       setTimeout(() => customTipoInputRef.current?.focus(), 0);
                     }}
-                    className="shrink-0 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-700 transition hover:bg-indigo-100"
+                    className="shrink-0 rounded-xl border border-brand-accent/30 bg-brand-soft px-3 py-2 text-xs font-bold text-brand-accent transition hover:opacity-90"
                   >
                     Otro
                   </button>
@@ -558,7 +546,7 @@ export const GestionTab: React.FC<GestionTabProps> = ({
             <div>
               <label
                 htmlFor="manual-codigo"
-                className="mb-1 block text-xs font-semibold text-slate-600"
+                className="mb-1 block text-xs font-semibold text-muted"
               >
                 Código Único (opcional)
               </label>
@@ -570,20 +558,20 @@ export const GestionTab: React.FC<GestionTabProps> = ({
                   setManualForm((prev) => ({ ...prev, codigo_unico: e.target.value }))
                 }
                 placeholder="Automático (EVT-...)"
-                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm text-slate-900 uppercase placeholder:font-sans placeholder:normal-case focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+                className="w-full rounded-xl border border-line bg-bg px-3.5 py-2.5 font-mono text-sm text-ink uppercase placeholder:font-sans placeholder:normal-case placeholder:text-muted/70 focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
               />
             </div>
           </div>
 
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-muted">
               El asistente quedará listo inmediatamente en la tabla, en las entradas para imprimir,
               en el escáner QR y en el Excel exportado.
             </p>
             <button
               type="submit"
               disabled={addingManual || !manualForm.nombre.trim()}
-              className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-bold text-white shadow-xs transition hover:bg-indigo-700 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-slate-300"
+              className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-brand px-5 py-2.5 text-sm font-bold text-on-brand transition hover:bg-brand-hover active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
             >
               <UserPlus className="h-4 w-4" />
               {addingManual ? 'Añadiendo...' : 'Añadir asistente'}
@@ -595,14 +583,14 @@ export const GestionTab: React.FC<GestionTabProps> = ({
           <div
             className={`mt-4 flex items-start gap-2.5 rounded-xl border px-4 py-3 text-sm font-medium ${
               manualFeedback.type === 'success'
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                : 'border-rose-200 bg-rose-50 text-rose-900'
+                ? 'border-sem-valid/30 bg-sem-valid/10 text-ink'
+                : 'border-sem-invalid/30 bg-sem-invalid/10 text-sem-invalid'
             }`}
           >
             {manualFeedback.type === 'success' ? (
-              <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
+              <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-sem-valid" />
             ) : (
-              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-sem-invalid" />
             )}
             <span>{manualFeedback.message}</span>
           </div>
@@ -610,22 +598,22 @@ export const GestionTab: React.FC<GestionTabProps> = ({
       </section>
 
       {/* Tabla interactiva con buscador y filtros */}
-      <section className="rounded-2xl border border-slate-200 bg-white shadow-xs">
-        <div className="flex flex-col gap-3 border-b border-slate-200 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
+      <section className="overflow-hidden rounded-2xl border border-line bg-surface">
+        <div className="flex flex-col gap-3 border-b border-line p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
           {/* Buscador */}
           <div className="relative flex-1 sm:max-w-md">
-            <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-muted" />
             <input
               type="text"
               value={search}
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder="Buscar por nombre, apellidos o código..."
-              className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pr-4 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+              className="w-full rounded-xl border border-line bg-bg py-2.5 pr-4 pl-10 text-sm text-ink placeholder:text-muted/70 focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
             />
           </div>
 
           {/* Filtros por estado */}
-          <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-slate-100 p-1">
+          <div className="flex flex-wrap items-center gap-1 rounded-xl border border-line bg-bg p-1">
             {(
               [
                 { id: 'all', label: 'Todos', count: stats.total },
@@ -637,18 +625,18 @@ export const GestionTab: React.FC<GestionTabProps> = ({
                 key={opt.id}
                 type="button"
                 onClick={() => onStatusFilterChange(opt.id)}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-semibold transition ${
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-semibold transition ${
                   statusFilter === opt.id
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-brand text-on-brand'
+                    : 'text-muted hover:bg-brand-soft hover:text-ink'
                 }`}
               >
                 {opt.label}
                 <span
                   className={`rounded-full px-1.5 py-0.5 text-xs ${
                     statusFilter === opt.id
-                      ? 'bg-indigo-100 text-indigo-700'
-                      : 'bg-slate-200/80 text-slate-600'
+                      ? 'bg-white/20 text-white'
+                      : 'bg-surface text-muted'
                   }`}
                 >
                   {opt.count}
@@ -661,19 +649,19 @@ export const GestionTab: React.FC<GestionTabProps> = ({
         {/* Contenido tabla */}
         <div className="overflow-x-auto">
           {loading && attendees.length === 0 ? (
-            <div className="flex items-center justify-center gap-2 py-16 text-sm text-slate-500">
-              <RefreshCw className="h-4 w-4 animate-spin" />
+            <div className="flex items-center justify-center gap-2 py-16 text-sm text-muted">
+              <RefreshCw className="h-4 w-4 animate-spin text-brand-accent" />
               Cargando asistentes...
             </div>
           ) : attendees.length === 0 ? (
             <div className="px-6 py-16 text-center">
-              <Users className="mx-auto h-10 w-10 text-slate-300" />
-              <p className="mt-3 text-base font-semibold text-slate-700">
+              <Users className="mx-auto h-10 w-10 text-muted/60" />
+              <p className="mt-3 text-base font-semibold text-ink">
                 {stats.total === 0
                   ? 'Todavía no hay asistentes cargados'
                   : 'No hay asistentes que coincidan con tu búsqueda o filtro'}
               </p>
-              <p className="mt-1 text-sm text-slate-500">
+              <p className="mt-1 text-sm text-muted">
                 {stats.total === 0
                   ? 'Sube un archivo Excel (.xlsx) arriba o descarga la plantilla de ejemplo para comenzar.'
                   : 'Prueba con otro nombre, código o cambia el filtro de estado.'}
@@ -682,7 +670,7 @@ export const GestionTab: React.FC<GestionTabProps> = ({
           ) : (
             <table className="w-full min-w-[760px] border-collapse text-left text-sm">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/80 text-xs font-bold tracking-wider text-slate-500 uppercase">
+                <tr className="border-b border-line bg-bg text-xs font-bold tracking-wider text-muted uppercase">
                   <th className="px-4 py-3.5">Asistente</th>
                   <th className="px-4 py-3.5">Email</th>
                   <th className="px-4 py-3.5">Tipo de Entrada</th>
@@ -692,41 +680,37 @@ export const GestionTab: React.FC<GestionTabProps> = ({
                   <th className="px-4 py-3.5 text-right">Acción Manual</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-line">
                 {attendees.map((a) => {
                   const hasEntered = a.ha_entrado === 'SÍ';
                   const isBusy = togglingId === a.id;
                   return (
                     <tr
                       key={a.id}
-                      className={`transition hover:bg-slate-50/90 ${
-                        hasEntered ? 'bg-emerald-50/20' : ''
-                      }`}
+                      className="transition hover:bg-brand-soft/40"
                     >
-                      <td className="px-4 py-3.5 font-semibold text-slate-900">
+                      <td className="px-4 py-3.5 font-semibold text-ink">
                         {a.nombre} {a.apellidos}
                       </td>
-                      <td className="px-4 py-3.5 text-slate-600">{a.email || '—'}</td>
+                      <td className="px-4 py-3.5 text-muted">{a.email || '—'}</td>
                       <td className="px-4 py-3.5">
-                        <span
-                          className={`inline-flex rounded-lg px-2.5 py-1 text-xs font-bold ${getTipoBadgeClass(a.tipo_entrada || 'Familia')}`}
-                        >
+                        <span className="inline-flex rounded-lg border border-brand-accent/20 bg-brand-soft px-2.5 py-1 text-xs font-bold text-brand-accent">
                           {a.tipo_entrada || 'Familia'}
                         </span>
                       </td>
                       <td className="px-4 py-3.5">
                         <div className="inline-flex items-center gap-1.5">
-                          <code className="whitespace-nowrap rounded-md border border-slate-200 bg-slate-100 px-2 py-1 font-mono text-xs font-bold text-slate-800">
+                          <code className="whitespace-nowrap rounded-md border border-line bg-bg px-2 py-1 font-mono text-xs font-bold text-ink">
                             {a.codigo_unico}
                           </code>
                           <button
                             type="button"
                             title="Copiar código"
                             onClick={() => handleCopyCode(a.codigo_unico)}
-                            className="rounded p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+                            className="rounded p-1 text-muted hover:bg-brand-soft hover:text-ink"
                           >
                             {copiedCode === a.codigo_unico ? (
-                              <Check className="h-3.5 w-3.5 text-emerald-600" />
+                              <Check className="h-3.5 w-3.5 text-sem-valid" />
                             ) : (
                               <Copy className="h-3.5 w-3.5" />
                             )}
@@ -737,14 +721,14 @@ export const GestionTab: React.FC<GestionTabProps> = ({
                         <span
                           className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-extrabold ${
                             hasEntered
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : 'bg-slate-200/80 text-slate-600'
+                              ? 'bg-sem-valid/15 text-sem-valid'
+                              : 'border border-line bg-bg text-muted'
                           }`}
                         >
                           {hasEntered ? 'SÍ' : 'NO'}
                         </span>
                       </td>
-                      <td className="px-4 py-3.5 font-mono text-xs font-semibold text-slate-700">
+                      <td className="px-4 py-3.5 font-mono text-xs font-semibold text-muted">
                         {a.hora_entrada || '—'}
                       </td>
                       <td className="px-4 py-3.5 text-right">
@@ -759,8 +743,8 @@ export const GestionTab: React.FC<GestionTabProps> = ({
                           }
                           className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition active:scale-[0.98] disabled:opacity-50 ${
                             hasEntered
-                              ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
-                              : 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                              ? 'border-sem-warn/40 bg-sem-warn/10 text-sem-warn hover:bg-sem-warn/20'
+                              : 'border-sem-valid/40 bg-sem-valid/10 text-sem-valid hover:bg-sem-valid/20'
                           }`}
                         >
                           <RotateCcw className="h-3.5 w-3.5" />
@@ -781,21 +765,21 @@ export const GestionTab: React.FC<GestionTabProps> = ({
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
         >
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+          <div className="w-full max-w-md rounded-2xl border border-line bg-surface p-6 shadow-2xl">
             <div className="flex items-start gap-3.5">
-              <div className="rounded-xl bg-rose-100 p-2.5 text-rose-600">
+              <div className="rounded-xl bg-sem-invalid/15 p-2.5 text-sem-invalid">
                 <AlertTriangle className="h-6 w-6" />
               </div>
               <div>
-                <h3 className="text-lg font-bold text-slate-900">
+                <h3 className="text-lg font-bold text-ink">
                   ¿Reiniciar y limpiar toda la lista?
                 </h3>
-                <p className="mt-1.5 text-sm text-slate-600">
-                  Se eliminarán los <strong>{stats.total} asistentes</strong> actuales de la base de
-                  datos local. Si necesitas conservar los registros de entrada, exporta primero el
-                  Excel actualizado.
+                <p className="mt-1.5 text-sm text-muted">
+                  Se eliminarán los <strong className="text-ink">{stats.total} asistentes</strong>{' '}
+                  actuales de este evento. Si necesitas conservar los registros de entrada, exporta
+                  primero el Excel actualizado.
                 </p>
               </div>
             </div>
@@ -805,7 +789,7 @@ export const GestionTab: React.FC<GestionTabProps> = ({
                 type="button"
                 disabled={clearing}
                 onClick={() => setShowClearModal(false)}
-                className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                className="rounded-xl border border-line bg-bg px-4 py-2.5 text-sm font-semibold text-ink hover:bg-brand-soft"
               >
                 Cancelar
               </button>
@@ -813,7 +797,7 @@ export const GestionTab: React.FC<GestionTabProps> = ({
                 type="button"
                 disabled={clearing}
                 onClick={handleConfirmClear}
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-rose-700 disabled:opacity-60"
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-sem-invalid px-4 py-2.5 text-sm font-bold text-white hover:opacity-90 disabled:opacity-60"
               >
                 <Trash2 className="h-4 w-4" />
                 {clearing ? 'Limpiando...' : 'Sí, vaciar lista'}

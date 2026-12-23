@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  QrCode,
   FileSpreadsheet,
   Printer,
   ScanLine,
@@ -28,11 +27,15 @@ import {
   fetchAuthStatus,
   fetchEvent,
   fetchEvents,
+  fetchGlobalBrand,
   ForbiddenError,
   logoutSession,
   NotFoundError,
   UnauthorizedError,
 } from './api';
+import { useTheme } from './utils/theme';
+import { BrandLogo, DEFAULT_LOGO_URL } from './components/BrandLogo';
+import { ThemeToggle } from './components/ThemeToggle';
 import { GestionTab } from './components/GestionTab';
 import { ImprimirTab } from './components/ImprimirTab';
 import { EscanerTab } from './components/EscanerTab';
@@ -76,13 +79,19 @@ function getLegalPageFromPath(pathname: string): LegalPageId | null {
 }
 
 export function App() {
+  const { preference: themePreference, setPreference: setThemePreference } = useTheme();
+
+  // Marca global (white-label por defecto)
+  const [globalLogoUrl, setGlobalLogoUrl] = useState<string>(DEFAULT_LOGO_URL);
+  const [hasGlobalCustomLogo, setHasGlobalCustomLogo] = useState<boolean>(false);
+
   const [authChecked, setAuthChecked] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [authRole, setAuthRole] = useState<AuthRole>(null);
   const [allowedSlug, setAllowedSlug] = useState<string | null>(null);
   const [userEmail, setUserEmail] = useState<string | null>(null);
 
-  // Rutas públicas: /restablecer, /verificar-correo y páginas legales (/privacidad, /terminos, /cookies, /aviso-legal)
+  // Rutas públicas: /restablecer, /verificar-correo y páginas legales
   const [resetToken, setResetToken] = useState<string | null>(() =>
     getResetTokenFromLocation()
   );
@@ -93,7 +102,7 @@ export function App() {
     getLegalPageFromPath(window.location.pathname)
   );
 
-  // Navegación por URL: null = Menú de eventos (/), string = Web del evento (/evento/<slug>)
+  // Navegación por URL
   const [selectedSlug, setSelectedSlug] = useState<string | null>(() =>
     getEventSlugFromPath(window.location.pathname)
   );
@@ -119,6 +128,19 @@ export function App() {
     event_date: '',
     ubicacion: '',
   });
+
+  // Cargar logo de marca global al iniciar
+  useEffect(() => {
+    fetchGlobalBrand()
+      .then((res) => {
+        setGlobalLogoUrl(res.logoUrl || DEFAULT_LOGO_URL);
+        setHasGlobalCustomLogo(Boolean(res.hasCustomLogo));
+      })
+      .catch(() => {
+        setGlobalLogoUrl(DEFAULT_LOGO_URL);
+        setHasGlobalCustomLogo(false);
+      });
+  }, []);
 
   // Sincronizar con botones Atrás/Adelante del navegador
   useEffect(() => {
@@ -419,11 +441,13 @@ export function App() {
     setTimeout(() => setCopiedEventUrl(false), 1800);
   }
 
-  // Rutas legales públicas accesibles sin iniciar sesión (/privacidad, /terminos, /cookies, /aviso-legal)
+  // Rutas legales públicas accesibles sin iniciar sesión
   if (legalPage) {
     return (
       <LegalPages
         page={legalPage}
+        themePreference={themePreference}
+        onThemeChange={setThemePreference}
         onNavigateLegal={navigateToLegal}
         onBack={() => {
           if (selectedSlug) {
@@ -436,11 +460,14 @@ export function App() {
     );
   }
 
-  // Ruta pública de verificación de correo (/verificar-correo?token=...)
+  // Ruta pública de verificación de correo
   if (verifyToken !== null) {
     return (
       <VerifyEmailScreen
         token={verifyToken}
+        logoUrl={globalLogoUrl}
+        themePreference={themePreference}
+        onThemeChange={setThemePreference}
         onVerifiedAuthenticated={(auth) => {
           navigateHome();
           handleAuthenticated(auth);
@@ -451,11 +478,14 @@ export function App() {
     );
   }
 
-  // Ruta pública de restablecimiento de contraseña (/restablecer?token=...)
+  // Ruta pública de restablecimiento de contraseña
   if (resetToken !== null) {
     return (
       <ResetPasswordScreen
         token={resetToken}
+        logoUrl={globalLogoUrl}
+        themePreference={themePreference}
+        onThemeChange={setThemePreference}
         onSuccessAuthenticated={(auth) => {
           navigateHome();
           handleAuthenticated(auth);
@@ -468,9 +498,9 @@ export function App() {
 
   if (!authChecked) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-slate-500">
+      <div className="flex min-h-screen items-center justify-center bg-bg text-muted">
         <div className="flex items-center gap-2.5 text-sm font-semibold">
-          <RefreshCw className="h-5 w-5 animate-spin text-indigo-600" />
+          <RefreshCw className="h-5 w-5 animate-spin text-brand-accent" />
           Comprobando acceso...
         </div>
       </div>
@@ -481,6 +511,9 @@ export function App() {
     return (
       <LoginScreen
         defaultMode={selectedSlug ? 'organizer' : 'attendee'}
+        logoUrl={globalLogoUrl}
+        themePreference={themePreference}
+        onThemeChange={setThemePreference}
         onAuthenticated={handleAuthenticated}
         onOpenLegal={navigateToLegal}
       />
@@ -492,6 +525,9 @@ export function App() {
     return (
       <UserPortal
         userEmail={userEmail}
+        logoUrl={globalLogoUrl}
+        themePreference={themePreference}
+        onThemeChange={setThemePreference}
         onLogout={handleLogout}
         onUnauthorized={() => {
           setAuthenticated(false);
@@ -507,9 +543,9 @@ export function App() {
   if (!selectedSlug) {
     if (authRole === 'event' && allowedSlug) {
       return (
-        <div className="flex min-h-screen items-center justify-center bg-slate-50 text-slate-500">
+        <div className="flex min-h-screen items-center justify-center bg-bg text-muted">
           <div className="flex items-center gap-2.5 text-sm font-semibold">
-            <RefreshCw className="h-5 w-5 animate-spin text-indigo-600" />
+            <RefreshCw className="h-5 w-5 animate-spin text-brand-accent" />
             Entrando a tu evento...
           </div>
         </div>
@@ -519,6 +555,14 @@ export function App() {
       <EventsMenu
         events={events}
         loading={loadingEvents}
+        globalLogoUrl={globalLogoUrl}
+        hasGlobalCustomLogo={hasGlobalCustomLogo}
+        themePreference={themePreference}
+        onThemeChange={setThemePreference}
+        onGlobalBrandChanged={(nextLogo, hasCustom) => {
+          setGlobalLogoUrl(nextLogo || DEFAULT_LOGO_URL);
+          setHasGlobalCustomLogo(hasCustom);
+        }}
         onSelectEvent={navigateToEvent}
         onEventsChanged={loadEventsList}
         onLogout={handleLogout}
@@ -530,13 +574,13 @@ export function App() {
   // Evento no encontrado
   if (eventNotFound) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 p-4">
-        <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-7 text-center shadow-sm">
-          <AlertTriangle className="mx-auto h-12 w-12 text-amber-500" />
-          <h2 className="mt-3 text-xl font-black text-slate-900">Evento no encontrado</h2>
-          <p className="mt-1.5 text-sm text-slate-600">
+      <div className="flex min-h-screen items-center justify-center bg-bg p-4">
+        <div className="w-full max-w-md rounded-2xl border border-line bg-surface p-7 text-center">
+          <AlertTriangle className="mx-auto h-12 w-12 text-sem-warn" />
+          <h2 className="mt-3 text-xl font-extrabold text-ink">Evento no encontrado</h2>
+          <p className="mt-1.5 text-sm text-muted">
             No existe ningún evento en la dirección{' '}
-            <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs">
+            <code className="rounded bg-bg px-1.5 py-0.5 font-mono text-xs text-ink">
               /evento/{selectedSlug}
             </code>
             .
@@ -544,7 +588,7 @@ export function App() {
           <button
             type="button"
             onClick={navigateHome}
-            className="mt-5 inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-extrabold text-white hover:bg-indigo-700"
+            className="mt-5 inline-flex items-center justify-center gap-2 rounded-xl bg-brand px-5 py-3 text-sm font-bold text-on-brand hover:bg-brand-hover"
           >
             <ArrowLeftRight className="h-4 w-4" />
             Volver al menú de eventos
@@ -581,33 +625,33 @@ export function App() {
   ];
 
   const eventTitleDisplay = eventSettings.titulo || currentEvent?.titulo || selectedSlug;
+  const activeEventLogo =
+    currentEvent?.effective_logo_url || globalLogoUrl || DEFAULT_LOGO_URL;
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
+    <div className="min-h-screen bg-bg text-ink">
       {/* Barra de navegación principal del evento (oculta al imprimir) */}
-      <header className="no-print sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-md">
+      <header className="no-print sticky top-0 z-30 border-b border-line bg-bg/95 backdrop-blur-md">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="flex flex-col gap-3 py-3 lg:flex-row lg:items-center lg:justify-between">
-            {/* Marca + Nombre del evento activo */}
+            {/* Marca (logo del evento o empresa) + Nombre del evento activo */}
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-sm">
-                  <QrCode className="h-6 w-6" />
-                </div>
+                <BrandLogo src={activeEventLogo} alt={eventTitleDisplay} size="md" />
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
-                    <h1 className="truncate text-base leading-tight font-black tracking-tight text-slate-900 sm:text-lg">
+                    <h1 className="truncate text-base leading-tight font-extrabold tracking-tight text-ink sm:text-lg">
                       {loadingCurrentEvent ? 'Cargando evento...' : eventTitleDisplay}
                     </h1>
                     <button
                       type="button"
                       onClick={handleCopyCurrentEventLink}
                       title="Copiar enlace web de este evento"
-                      className="hidden shrink-0 items-center gap-1 rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-bold text-slate-600 hover:bg-indigo-50 hover:text-indigo-700 sm:inline-flex"
+                      className="hidden shrink-0 items-center gap-1 rounded-lg border border-line bg-surface px-2 py-1 text-[11px] font-bold text-muted hover:bg-brand-soft hover:text-brand-accent sm:inline-flex"
                     >
                       {copiedEventUrl ? (
                         <>
-                          <Check className="h-3 w-3 text-emerald-600" />
+                          <Check className="h-3 w-3 text-sem-valid" />
                           Copiado
                         </>
                       ) : (
@@ -618,7 +662,7 @@ export function App() {
                       )}
                     </button>
                   </div>
-                  <p className="truncate text-xs font-medium text-slate-500">
+                  <p className="truncate text-xs font-medium text-muted">
                     Control de Acceso QR · <span className="font-mono">/evento/{selectedSlug}</span>
                   </p>
                 </div>
@@ -626,37 +670,42 @@ export function App() {
 
               {/* Botones rápidos en móvil */}
               <div className="flex shrink-0 items-center gap-1.5 lg:hidden">
+                <ThemeToggle
+                  preference={themePreference}
+                  onChange={setThemePreference}
+                  compact
+                />
                 {authRole === 'admin' ? (
                   <button
                     type="button"
                     onClick={() => setShowSwitchModal(true)}
-                    className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 py-2 text-xs font-bold text-indigo-700 hover:bg-indigo-100"
+                    className="inline-flex items-center gap-1 rounded-xl border border-brand-accent/30 bg-brand-soft px-2.5 py-2 text-xs font-bold text-brand-accent"
                   >
                     <ArrowLeftRight className="h-3.5 w-3.5" />
                     <span>Eventos</span>
                   </button>
                 ) : (
-                  <span className="inline-flex items-center gap-1 rounded-xl border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-bold text-amber-800">
-                    <Lock className="h-3 w-3" />
-                    Solo este evento
+                  <span className="inline-flex items-center gap-1 rounded-xl border border-line bg-surface px-2 py-1.5 text-[11px] font-bold text-muted">
+                    <Lock className="h-3 w-3 text-brand-accent" />
+                    Solo este
                   </span>
                 )}
                 <button
                   type="button"
                   onClick={handleLogout}
                   title="Bloquear / Cerrar sesión"
-                  className="rounded-xl border border-slate-200 bg-white p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                  className="rounded-xl border border-line bg-surface p-2 text-muted hover:bg-brand-soft hover:text-ink"
                 >
                   <LogOut className="h-4 w-4" />
                 </button>
               </div>
             </div>
 
-            {/* 3 Pestañas + Cambiar de evento + Salir */}
+            {/* 3 Pestañas + Tema + Cambiar de evento + Salir */}
             <div className="flex items-center gap-2">
               <nav
                 aria-label="Navegación principal"
-                className="grid flex-1 grid-cols-3 gap-1.5 rounded-2xl bg-slate-100 p-1.5 lg:flex lg:flex-none lg:items-center"
+                className="grid flex-1 grid-cols-3 gap-1 rounded-2xl border border-line bg-surface p-1 lg:flex lg:flex-none lg:items-center"
               >
                 {tabs.map((tab) => {
                   const active = activeTab === tab.id;
@@ -665,10 +714,10 @@ export function App() {
                       key={tab.id}
                       type="button"
                       onClick={() => setActiveTab(tab.id)}
-                      className={`flex items-center justify-center gap-2 rounded-xl px-3 py-2.5 text-sm font-bold transition lg:px-3.5 ${
+                      className={`flex items-center justify-center gap-2 rounded-xl px-3 py-2 text-sm font-bold transition lg:px-3.5 ${
                         active
-                          ? 'bg-indigo-600 text-white shadow-sm'
-                          : 'text-slate-700 hover:bg-white/80 hover:text-slate-950'
+                          ? 'bg-brand text-on-brand'
+                          : 'text-muted hover:bg-brand-soft hover:text-ink'
                       }`}
                     >
                       {tab.icon}
@@ -679,18 +728,26 @@ export function App() {
                 })}
               </nav>
 
+              <div className="hidden lg:block">
+                <ThemeToggle
+                  preference={themePreference}
+                  onChange={setThemePreference}
+                  compact
+                />
+              </div>
+
               {authRole === 'admin' ? (
                 <button
                   type="button"
                   onClick={() => setShowSwitchModal(true)}
-                  className="hidden shrink-0 items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2.5 text-xs font-bold text-indigo-700 transition hover:bg-indigo-100 lg:inline-flex"
+                  className="hidden shrink-0 items-center gap-1.5 rounded-xl border border-brand-accent/30 bg-brand-soft px-3 py-2.5 text-xs font-bold text-brand-accent transition hover:opacity-90 lg:inline-flex"
                 >
                   <ArrowLeftRight className="h-4 w-4" />
                   Cambiar de evento
                 </button>
               ) : (
-                <span className="hidden shrink-0 items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs font-bold text-amber-800 lg:inline-flex">
-                  <Lock className="h-3.5 w-3.5" />
+                <span className="hidden shrink-0 items-center gap-1.5 rounded-xl border border-line bg-surface px-3 py-2.5 text-xs font-bold text-muted lg:inline-flex">
+                  <Lock className="h-3.5 w-3.5 text-brand-accent" />
                   Acceso exclusivo
                 </span>
               )}
@@ -699,9 +756,9 @@ export function App() {
                 type="button"
                 onClick={handleLogout}
                 title="Bloquear / Cerrar sesión"
-                className="hidden shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-bold text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 lg:inline-flex"
+                className="hidden shrink-0 items-center gap-1.5 rounded-xl border border-line bg-surface px-3 py-2.5 text-xs font-bold text-ink transition hover:bg-brand-soft lg:inline-flex"
               >
-                <LogOut className="h-4 w-4" />
+                <LogOut className="h-4 w-4 text-muted" />
                 Salir
               </button>
             </div>
@@ -730,11 +787,16 @@ export function App() {
             eventSlug={selectedSlug}
             attendees={allAttendees}
             eventSettings={eventSettings}
+            eventLogoUrl={activeEventLogo}
+            hasEventCustomLogo={Boolean(currentEvent?.logo_data_url)}
             onEventSettingsChange={(next) => {
               setEventSettings(next);
               if (next.titulo.trim()) {
                 document.title = `${next.titulo.trim()} · Control de Acceso QR`;
               }
+            }}
+            onEventUpdated={(updatedEvent) => {
+              setCurrentEvent(updatedEvent);
             }}
           />
         )}
@@ -742,6 +804,8 @@ export function App() {
         {activeTab === 'escaner' && (
           <EscanerTab
             eventSlug={selectedSlug}
+            eventTitle={eventTitleDisplay}
+            logoUrl={activeEventLogo}
             stats={stats}
             onScanCompleted={(updatedStats) => {
               setStats(updatedStats);
@@ -757,19 +821,19 @@ export function App() {
         <div
           role="dialog"
           aria-modal="true"
-          className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+          className="no-print fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
         >
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+          <div className="w-full max-w-md rounded-2xl border border-line bg-surface p-6 shadow-2xl">
             <div className="flex items-start gap-3.5">
-              <div className="rounded-xl bg-indigo-100 p-2.5 text-indigo-600">
+              <div className="rounded-xl bg-brand-soft p-2.5 text-brand-accent">
                 <ArrowLeftRight className="h-6 w-6" />
               </div>
               <div>
-                <h3 className="text-lg font-bold text-slate-900">¿Cambiar de evento?</h3>
-                <p className="mt-1.5 text-sm text-slate-600">
-                  Vas a salir de <strong>{eventTitleDisplay}</strong> para volver a la pantalla de
-                  selección de eventos. Todos los asistentes y escaneos registrados quedan
-                  guardados automáticamente.
+                <h3 className="text-lg font-bold text-ink">¿Cambiar de evento?</h3>
+                <p className="mt-1.5 text-sm text-muted">
+                  Vas a salir de <strong className="text-ink">{eventTitleDisplay}</strong> para
+                  volver a la pantalla de selección de eventos. Todos los asistentes y escaneos
+                  registrados quedan guardados automáticamente.
                 </p>
               </div>
             </div>
@@ -778,14 +842,14 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setShowSwitchModal(false)}
-                className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                className="rounded-xl border border-line bg-bg px-4 py-2.5 text-sm font-semibold text-ink hover:bg-brand-soft"
               >
                 Cancelar
               </button>
               <button
                 type="button"
                 onClick={navigateHome}
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-indigo-700"
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-sm font-bold text-on-brand hover:bg-brand-hover"
               >
                 <ArrowLeftRight className="h-4 w-4" />
                 Sí, cambiar de evento
@@ -799,3 +863,4 @@ export function App() {
 }
 
 export default App;
+

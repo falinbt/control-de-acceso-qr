@@ -199,6 +199,24 @@ export async function ensureSchema() {
           `ALTER TABLE events ADD COLUMN event_date TEXT NOT NULL DEFAULT ''`
         );
       }
+      if (!eventColNames.has('logo_data_url')) {
+        await db.execute(
+          `ALTER TABLE events ADD COLUMN logo_data_url TEXT NOT NULL DEFAULT ''`
+        );
+      }
+
+      // 1b. Tabla de marca global (white-label)
+      await db.batch(
+        [
+          `CREATE TABLE IF NOT EXISTS brand_settings (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            logo_data_url TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+          )`,
+          `INSERT OR IGNORE INTO brand_settings (id, logo_data_url) VALUES (1, '')`,
+        ],
+        'write'
+      );
 
       // 2. Tabla de asistentes por evento
       const tableCheck = await db.execute(
@@ -377,12 +395,14 @@ export async function ensureSchema() {
   await schemaInitPromise;
 }
 
-function mapEventRow(row, includePassword = false) {
+function mapEventRow(row, includePassword = false, globalLogo = '') {
   if (!row) return null;
   const plainPassword = decryptAtRest(String(row.access_password ?? ''));
   const fecha = String(row.fecha ?? '');
   const eventDate = String(row.event_date ?? '');
   const resolvedDate = resolveEventIsoDate(eventDate, fecha);
+  const eventLogo = String(row.logo_data_url ?? '');
+  const effectiveLogo = eventLogo || globalLogo || '';
 
   const base = {
     id: Number(row.id),
@@ -392,6 +412,8 @@ function mapEventRow(row, includePassword = false) {
     event_date: eventDate,
     resolved_date: resolvedDate,
     ubicacion: String(row.ubicacion ?? ''),
+    logo_data_url: eventLogo,
+    effective_logo_url: effectiveLogo,
     created_at: String(row.created_at ?? ''),
     has_password: Boolean(plainPassword),
     stats: {
@@ -465,30 +487,71 @@ export function normalizeHaEntrado(value) {
   return 'NO';
 }
 
+// --- MARCA GLOBAL Y PERSONALIZACIÓN WHITE-LABEL ---
+
+export async function getGlobalBrandLogo() {
+  await ensureSchema();
+  const db = getDb();
+  const res = await db.execute(`SELECT logo_data_url FROM brand_settings WHERE id = 1 LIMIT 1`);
+  return String(res.rows[0]?.logo_data_url ?? '');
+}
+
+export async function setGlobalBrandLogo(logoDataUrl = '') {
+  await ensureSchema();
+  const db = getDb();
+  const clean = String(logoDataUrl ?? '').trim();
+  await db.execute({
+    sql: `INSERT INTO brand_settings (id, logo_data_url, updated_at)
+          VALUES (1, ?, CURRENT_TIMESTAMP)
+          ON CONFLICT(id) DO UPDATE SET
+            logo_data_url = excluded.logo_data_url,
+            updated_at = CURRENT_TIMESTAMP`,
+    args: [clean],
+  });
+  return clean;
+}
+
+export async function setEventLogoBySlug(slug, logoDataUrl = '') {
+  await ensureSchema();
+  const db = getDb();
+  const existing = await getEventBySlug(slug, false);
+  if (!existing) return null;
+  const clean = String(logoDataUrl ?? '').trim();
+  await db.execute({
+    sql: `UPDATE events SET logo_data_url = ? WHERE id = ?`,
+    args: [clean, existing.id],
+  });
+  return getEventBySlug(existing.slug, false);
+}
+
 // --- EVENTOS ---
 
 export async function listEvents(includePassword = false) {
   await ensureSchema();
   const db = getDb();
-  const res = await db.execute(`
-    SELECT
-      e.id,
-      e.slug,
-      e.titulo,
-      e.fecha,
-      e.event_date,
-      e.ubicacion,
-      e.access_password,
-      e.created_at,
-      COUNT(a.id) AS total,
-      COALESCE(SUM(CASE WHEN a.ha_entrado = 'SÍ' THEN 1 ELSE 0 END), 0) AS entered,
-      COALESCE(SUM(CASE WHEN a.id IS NOT NULL AND a.ha_entrado != 'SÍ' THEN 1 ELSE 0 END), 0) AS pending
-    FROM events e
-    LEFT JOIN attendees a ON a.event_id = e.id
-    GROUP BY e.id
-    ORDER BY e.id DESC
-  `);
-  return res.rows.map((r) => mapEventRow(r, includePassword));
+  const [globalLogo, res] = await Promise.all([
+    getGlobalBrandLogo(),
+    db.execute(`
+      SELECT
+        e.id,
+        e.slug,
+        e.titulo,
+        e.fecha,
+        e.event_date,
+        e.ubicacion,
+        e.logo_data_url,
+        e.access_password,
+        e.created_at,
+        COUNT(a.id) AS total,
+        COALESCE(SUM(CASE WHEN a.ha_entrado = 'SÍ' THEN 1 ELSE 0 END), 0) AS entered,
+        COALESCE(SUM(CASE WHEN a.id IS NOT NULL AND a.ha_entrado != 'SÍ' THEN 1 ELSE 0 END), 0) AS pending
+      FROM events e
+      LEFT JOIN attendees a ON a.event_id = e.id
+      GROUP BY e.id
+      ORDER BY e.id DESC
+    `),
+  ]);
+  return res.rows.map((r) => mapEventRow(r, includePassword, globalLogo));
 }
 
 export async function getEventBySlug(slug, includePassword = false) {
@@ -497,29 +560,33 @@ export async function getEventBySlug(slug, includePassword = false) {
   const cleanSlug = String(slug || '').trim().toLowerCase();
   if (!cleanSlug) return null;
 
-  const res = await db.execute({
-    sql: `
-      SELECT
-        e.id,
-        e.slug,
-        e.titulo,
-        e.fecha,
-        e.event_date,
-        e.ubicacion,
-        e.access_password,
-        e.created_at,
-        COUNT(a.id) AS total,
-        COALESCE(SUM(CASE WHEN a.ha_entrado = 'SÍ' THEN 1 ELSE 0 END), 0) AS entered,
-        COALESCE(SUM(CASE WHEN a.id IS NOT NULL AND a.ha_entrado != 'SÍ' THEN 1 ELSE 0 END), 0) AS pending
-      FROM events e
-      LEFT JOIN attendees a ON a.event_id = e.id
-      WHERE e.slug = ?
-      GROUP BY e.id
-    `,
-    args: [cleanSlug],
-  });
+  const [globalLogo, res] = await Promise.all([
+    getGlobalBrandLogo(),
+    db.execute({
+      sql: `
+        SELECT
+          e.id,
+          e.slug,
+          e.titulo,
+          e.fecha,
+          e.event_date,
+          e.ubicacion,
+          e.logo_data_url,
+          e.access_password,
+          e.created_at,
+          COUNT(a.id) AS total,
+          COALESCE(SUM(CASE WHEN a.ha_entrado = 'SÍ' THEN 1 ELSE 0 END), 0) AS entered,
+          COALESCE(SUM(CASE WHEN a.id IS NOT NULL AND a.ha_entrado != 'SÍ' THEN 1 ELSE 0 END), 0) AS pending
+        FROM events e
+        LEFT JOIN attendees a ON a.event_id = e.id
+        WHERE e.slug = ?
+        GROUP BY e.id
+      `,
+      args: [cleanSlug],
+    }),
+  ]);
 
-  return mapEventRow(res.rows[0], includePassword);
+  return mapEventRow(res.rows[0], includePassword, globalLogo);
 }
 
 export async function findEventByAccessPassword(rawPassword) {
@@ -1486,30 +1553,34 @@ export async function getUserTicketsByEmail(rawEmail, isVerified = true) {
     };
   }
 
-  const res = await db.execute({
-    sql: `
-      SELECT
-        a.id,
-        a.event_id,
-        a.nombre,
-        a.apellidos,
-        a.email,
-        a.tipo_entrada,
-        a.codigo_unico,
-        a.ha_entrado,
-        a.hora_entrada,
-        e.slug AS event_slug,
-        e.titulo AS event_titulo,
-        e.fecha AS event_fecha,
-        e.event_date AS event_date,
-        e.ubicacion AS event_ubicacion
-      FROM attendees a
-      INNER JOIN events e ON e.id = a.event_id
-      WHERE LOWER(TRIM(a.email)) = ?
-      ORDER BY a.id ASC
-    `,
-    args: [email],
-  });
+  const [globalLogo, res] = await Promise.all([
+    getGlobalBrandLogo(),
+    db.execute({
+      sql: `
+        SELECT
+          a.id,
+          a.event_id,
+          a.nombre,
+          a.apellidos,
+          a.email,
+          a.tipo_entrada,
+          a.codigo_unico,
+          a.ha_entrado,
+          a.hora_entrada,
+          e.slug AS event_slug,
+          e.titulo AS event_titulo,
+          e.fecha AS event_fecha,
+          e.event_date AS event_date,
+          e.ubicacion AS event_ubicacion,
+          e.logo_data_url AS event_logo_data_url
+        FROM attendees a
+        INNER JOIN events e ON e.id = a.event_id
+        WHERE LOWER(TRIM(a.email)) = ?
+        ORDER BY a.id ASC
+      `,
+      args: [email],
+    }),
+  ]);
 
   const upcoming = [];
   const expired = [];
@@ -1543,6 +1614,7 @@ export async function getUserTicketsByEmail(rawEmail, isVerified = true) {
         event_date: String(row.event_date ?? ''),
         resolved_date: resolvedDate,
         ubicacion: String(row.event_ubicacion ?? ''),
+        logo_url: String(row.event_logo_data_url ?? '') || globalLogo || '',
       },
     };
 
@@ -1591,30 +1663,34 @@ export async function getUserSingleTicket(rawEmail, attendeeId) {
   const aid = Number(attendeeId);
   if (!Number.isInteger(aid)) return null;
 
-  const res = await db.execute({
-    sql: `
-      SELECT
-        a.id,
-        a.event_id,
-        a.nombre,
-        a.apellidos,
-        a.email,
-        a.tipo_entrada,
-        a.codigo_unico,
-        a.ha_entrado,
-        a.hora_entrada,
-        e.slug AS event_slug,
-        e.titulo AS event_titulo,
-        e.fecha AS event_fecha,
-        e.event_date AS event_date,
-        e.ubicacion AS event_ubicacion
-      FROM attendees a
-      INNER JOIN events e ON e.id = a.event_id
-      WHERE a.id = ? AND LOWER(TRIM(a.email)) = ?
-      LIMIT 1
-    `,
-    args: [aid, email],
-  });
+  const [globalLogo, res] = await Promise.all([
+    getGlobalBrandLogo(),
+    db.execute({
+      sql: `
+        SELECT
+          a.id,
+          a.event_id,
+          a.nombre,
+          a.apellidos,
+          a.email,
+          a.tipo_entrada,
+          a.codigo_unico,
+          a.ha_entrado,
+          a.hora_entrada,
+          e.slug AS event_slug,
+          e.titulo AS event_titulo,
+          e.fecha AS event_fecha,
+          e.event_date AS event_date,
+          e.ubicacion AS event_ubicacion,
+          e.logo_data_url AS event_logo_data_url
+        FROM attendees a
+        INNER JOIN events e ON e.id = a.event_id
+        WHERE a.id = ? AND LOWER(TRIM(a.email)) = ?
+        LIMIT 1
+      `,
+      args: [aid, email],
+    }),
+  ]);
 
   const row = res.rows[0];
   if (!row) return null;
@@ -1634,6 +1710,7 @@ export async function getUserSingleTicket(rawEmail, attendeeId) {
       fecha: String(row.event_fecha ?? ''),
       event_date: String(row.event_date ?? ''),
       ubicacion: String(row.event_ubicacion ?? ''),
+      logo_url: String(row.event_logo_data_url ?? '') || globalLogo || '',
     },
   };
 }

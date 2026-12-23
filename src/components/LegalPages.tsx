@@ -1,15 +1,21 @@
 import React from 'react';
 import { ArrowLeft, ShieldCheck, FileText, Cookie, Scale } from 'lucide-react';
 import type { LegalPageId } from '../types';
+import type { ThemePreference } from '../utils/theme';
+import { ThemeToggle } from './ThemeToggle';
 
 interface LegalPagesProps {
   page: LegalPageId;
+  themePreference: ThemePreference;
+  onThemeChange: (next: ThemePreference) => void;
   onNavigateLegal: (page: LegalPageId) => void;
   onBack: () => void;
 }
 
 export const LegalPages: React.FC<LegalPagesProps> = ({
   page,
+  themePreference,
+  onThemeChange,
   onNavigateLegal,
   onBack,
 }) => {
@@ -21,88 +27,91 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
   ];
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
-      <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur-md">
+    <div className="min-h-screen bg-bg text-ink">
+      <header className="sticky top-0 z-20 border-b border-line bg-bg/95 backdrop-blur-md">
         <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-surface px-3.5 py-2 text-xs font-bold text-ink hover:bg-brand-soft"
           >
             <ArrowLeft className="h-4 w-4" />
             Volver a la aplicación
           </button>
 
-          <nav className="flex flex-wrap items-center gap-1.5">
-            {navItems.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onNavigateLegal(item.id)}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition ${
-                  page === item.id
-                    ? 'bg-indigo-600 text-white'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'
-                }`}
-              >
-                {item.icon}
-                {item.label}
-              </button>
-            ))}
-          </nav>
+          <div className="flex flex-wrap items-center gap-2">
+            <nav className="flex flex-wrap items-center gap-1.5">
+              {navItems.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onNavigateLegal(item.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition ${
+                    page === item.id
+                      ? 'bg-brand text-on-brand'
+                      : 'bg-surface text-muted hover:bg-brand-soft hover:text-ink'
+                  }`}
+                >
+                  {item.icon}
+                  {item.label}
+                </button>
+              ))}
+            </nav>
+            <ThemeToggle preference={themePreference} onChange={onThemeChange} compact />
+          </div>
         </div>
       </header>
 
       <main className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
-        <article className="space-y-6 rounded-3xl border border-slate-200 bg-white p-6 shadow-xs sm:p-10">
+        <article className="space-y-6 rounded-3xl border border-line bg-surface p-6 sm:p-10 [&_h1]:text-ink [&_h2]:text-ink [&_p]:text-muted [&_li]:text-muted [&_strong]:text-ink">
           {page === 'privacidad' && (
             <>
-              <div className="border-b border-slate-200 pb-5">
-                <p className="text-xs font-bold tracking-wider text-indigo-600 uppercase">
+              <div className="border-b border-line pb-5">
+                <p className="text-xs font-bold tracking-wider text-brand-accent uppercase">
                   RGPD (UE 2016/679) y LOPDGDD (LO 3/2018)
                 </p>
-                <h1 className="mt-1 text-2xl font-black text-slate-900 sm:text-3xl">
+                <h1 className="mt-1 text-2xl font-black text-ink sm:text-3xl">
                   Política de Privacidad
                 </h1>
-                <p className="mt-2 text-xs text-slate-500">
+                <p className="mt-2 text-xs text-muted">
                   Última actualización: 23 de diciembre de 2026 · Versión 2026-12-23
                 </p>
               </div>
 
-              <section className="space-y-2 text-sm leading-relaxed text-slate-700">
-                <h2 className="text-lg font-extrabold text-slate-900">
+              <section className="space-y-2 text-sm leading-relaxed text-muted">
+                <h2 className="text-lg font-extrabold text-ink">
                   1. Responsable del tratamiento
                 </h2>
                 <ul className="list-disc space-y-1 pl-5">
                   <li>
                     <strong>Titular / Responsable:</strong>{' '}
-                    <code className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-bold text-amber-900">
+                    <code className="rounded bg-sem-warn/15 px-1.5 py-0.5 text-xs font-bold text-sem-warn">
                       [COMPLETAR_TITULAR: NOMBRE_COMPLETO_O_ASOCIACION]
                     </code>
                   </li>
                   <li>
                     <strong>NIF / CIF:</strong>{' '}
-                    <code className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-bold text-amber-900">
+                    <code className="rounded bg-sem-warn/15 px-1.5 py-0.5 text-xs font-bold text-sem-warn">
                       [COMPLETAR_TITULAR: NIF_O_CIF]
                     </code>
                   </li>
                   <li>
                     <strong>Domicilio:</strong>{' '}
-                    <code className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-bold text-amber-900">
+                    <code className="rounded bg-sem-warn/15 px-1.5 py-0.5 text-xs font-bold text-sem-warn">
                       [COMPLETAR_TITULAR: DIRECCION_POSTAL]
                     </code>
                   </li>
                   <li>
                     <strong>Email de contacto y privacidad:</strong>{' '}
-                    <code className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-bold text-amber-900">
+                    <code className="rounded bg-sem-warn/15 px-1.5 py-0.5 text-xs font-bold text-sem-warn">
                       [COMPLETAR_TITULAR: EMAIL_PRIVACIDAD]
                     </code>
                   </li>
                 </ul>
               </section>
 
-              <section className="space-y-2 text-sm leading-relaxed text-slate-700">
-                <h2 className="text-lg font-extrabold text-slate-900">
+              <section className="space-y-2 text-sm leading-relaxed text-muted">
+                <h2 className="text-lg font-extrabold text-ink">
                   2. Qué datos personales tratamos y con qué finalidad
                 </h2>
                 <p>
@@ -136,8 +145,8 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                 </ul>
               </section>
 
-              <section className="space-y-2 text-sm leading-relaxed text-slate-700">
-                <h2 className="text-lg font-extrabold text-slate-900">
+              <section className="space-y-2 text-sm leading-relaxed text-muted">
+                <h2 className="text-lg font-extrabold text-ink">
                   3. Base jurídica del tratamiento (Art. 6 RGPD)
                 </h2>
                 <ul className="list-disc space-y-1.5 pl-5">
@@ -154,8 +163,8 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                 </ul>
               </section>
 
-              <section className="space-y-2 text-sm leading-relaxed text-slate-700">
-                <h2 className="text-lg font-extrabold text-slate-900">
+              <section className="space-y-2 text-sm leading-relaxed text-muted">
+                <h2 className="text-lg font-extrabold text-ink">
                   4. Menores de edad (Art. 7 LOPDGDD)
                 </h2>
                 <p>
@@ -166,8 +175,8 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                 </p>
               </section>
 
-              <section className="space-y-2 text-sm leading-relaxed text-slate-700">
-                <h2 className="text-lg font-extrabold text-slate-900">
+              <section className="space-y-2 text-sm leading-relaxed text-muted">
+                <h2 className="text-lg font-extrabold text-ink">
                   5. Proveedores tecnológicos (Encargados del tratamiento) y transferencias
                 </h2>
                 <p>
@@ -196,8 +205,8 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                 </ul>
               </section>
 
-              <section className="space-y-2 text-sm leading-relaxed text-slate-700">
-                <h2 className="text-lg font-extrabold text-slate-900">
+              <section className="space-y-2 text-sm leading-relaxed text-muted">
+                <h2 className="text-lg font-extrabold text-ink">
                   6. Plazo de conservación
                 </h2>
                 <p>
@@ -208,8 +217,8 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                 </p>
               </section>
 
-              <section className="space-y-2 text-sm leading-relaxed text-slate-700">
-                <h2 className="text-lg font-extrabold text-slate-900">
+              <section className="space-y-2 text-sm leading-relaxed text-muted">
+                <h2 className="text-lg font-extrabold text-ink">
                   7. Tus derechos (RGPD Arts. 15 a 22)
                 </h2>
                 <p>
@@ -228,7 +237,7 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                   </li>
                   <li>
                     <strong>Por correo electrónico:</strong> escribiendo a{' '}
-                    <code className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-bold text-amber-900">
+                    <code className="rounded bg-sem-warn/15 px-1.5 py-0.5 text-xs font-bold text-sem-warn">
                       [COMPLETAR_TITULAR: EMAIL_PRIVACIDAD]
                     </code>
                     .
@@ -240,7 +249,7 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                       href="https://www.aepd.es"
                       target="_blank"
                       rel="noreferrer"
-                      className="font-semibold text-indigo-600 underline"
+                      className="font-semibold text-brand-accent underline"
                     >
                       www.aepd.es
                     </a>
@@ -253,33 +262,33 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
 
           {page === 'terminos' && (
             <>
-              <div className="border-b border-slate-200 pb-5">
-                <p className="text-xs font-bold tracking-wider text-indigo-600 uppercase">
+              <div className="border-b border-line pb-5">
+                <p className="text-xs font-bold tracking-wider text-brand-accent uppercase">
                   Condiciones de Servicio
                 </p>
-                <h1 className="mt-1 text-2xl font-black text-slate-900 sm:text-3xl">
+                <h1 className="mt-1 text-2xl font-black text-ink sm:text-3xl">
                   Términos y Condiciones de Uso
                 </h1>
-                <p className="mt-2 text-xs text-slate-500">
+                <p className="mt-2 text-xs text-muted">
                   Última actualización: 23 de diciembre de 2026 · Versión 2026-12-23
                 </p>
               </div>
 
-              <section className="space-y-2 text-sm leading-relaxed text-slate-700">
-                <h2 className="text-lg font-extrabold text-slate-900">1. Objeto del servicio</h2>
+              <section className="space-y-2 text-sm leading-relaxed text-muted">
+                <h2 className="text-lg font-extrabold text-ink">1. Objeto del servicio</h2>
                 <p>
                   <strong>Control de Acceso QR</strong> es una plataforma web gratuita para la
                   gestión de listados de asistentes, emisión de entradas con código QR y validación
                   de accesos a eventos organizados por{' '}
-                  <code className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-bold text-amber-900">
+                  <code className="rounded bg-sem-warn/15 px-1.5 py-0.5 text-xs font-bold text-sem-warn">
                     [COMPLETAR_TITULAR: NOMBRE_COMPLETO_O_ASOCIACION]
                   </code>
                   .
                 </p>
               </section>
 
-              <section className="space-y-2 text-sm leading-relaxed text-slate-700">
-                <h2 className="text-lg font-extrabold text-slate-900">
+              <section className="space-y-2 text-sm leading-relaxed text-muted">
+                <h2 className="text-lg font-extrabold text-ink">
                   2. Uso correcto de las cuentas y entradas QR
                 </h2>
                 <ul className="list-disc space-y-1.5 pl-5">
@@ -300,8 +309,8 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                 </ul>
               </section>
 
-              <section className="space-y-2 text-sm leading-relaxed text-slate-700">
-                <h2 className="text-lg font-extrabold text-slate-900">
+              <section className="space-y-2 text-sm leading-relaxed text-muted">
+                <h2 className="text-lg font-extrabold text-ink">
                   3. Cancelación y eliminación de cuenta
                 </h2>
                 <p>
@@ -313,8 +322,8 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                 </p>
               </section>
 
-              <section className="space-y-2 text-sm leading-relaxed text-slate-700">
-                <h2 className="text-lg font-extrabold text-slate-900">
+              <section className="space-y-2 text-sm leading-relaxed text-muted">
+                <h2 className="text-lg font-extrabold text-ink">
                   4. Limitación de responsabilidad
                 </h2>
                 <p>
@@ -328,8 +337,8 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                 </p>
               </section>
 
-              <section className="space-y-2 text-sm leading-relaxed text-slate-700">
-                <h2 className="text-lg font-extrabold text-slate-900">
+              <section className="space-y-2 text-sm leading-relaxed text-muted">
+                <h2 className="text-lg font-extrabold text-ink">
                   5. Propiedad intelectual y ley aplicable
                 </h2>
                 <p>
@@ -343,19 +352,19 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
 
           {page === 'cookies' && (
             <>
-              <div className="border-b border-slate-200 pb-5">
-                <p className="text-xs font-bold tracking-wider text-indigo-600 uppercase">
+              <div className="border-b border-line pb-5">
+                <p className="text-xs font-bold tracking-wider text-brand-accent uppercase">
                   LSSI-CE (Art. 22.2) y Guía de Cookies AEPD
                 </p>
-                <h1 className="mt-1 text-2xl font-black text-slate-900 sm:text-3xl">
+                <h1 className="mt-1 text-2xl font-black text-ink sm:text-3xl">
                   Política de Cookies
                 </h1>
-                <p className="mt-2 text-xs text-slate-500">
+                <p className="mt-2 text-xs text-muted">
                   Última actualización: 23 de diciembre de 2026
                 </p>
               </div>
 
-              <section className="space-y-3 text-sm leading-relaxed text-slate-700">
+              <section className="space-y-3 text-sm leading-relaxed text-muted">
                 <p>
                   Esta aplicación web utiliza <strong>únicamente una cookie estrictamente técnica</strong>{' '}
                   imprescindible para mantener tu sesión iniciada de forma segura.{' '}
@@ -370,10 +379,10 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                   con total transparencia:
                 </p>
 
-                <div className="overflow-x-auto rounded-xl border border-slate-200">
+                <div className="overflow-x-auto rounded-xl border border-line">
                   <table className="w-full border-collapse text-left text-xs">
                     <thead>
-                      <tr className="bg-slate-100 font-bold text-slate-700">
+                      <tr className="bg-bg font-bold text-ink">
                         <th className="px-3.5 py-2.5">Nombre</th>
                         <th className="px-3.5 py-2.5">Tipo</th>
                         <th className="px-3.5 py-2.5">Finalidad</th>
@@ -381,9 +390,9 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                         <th className="px-3.5 py-2.5">Seguridad</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-200 bg-white">
+                    <tbody className="divide-y divide-line bg-surface">
                       <tr>
-                        <td className="px-3.5 py-2.5 font-mono font-bold text-slate-900">
+                        <td className="px-3.5 py-2.5 font-mono font-bold text-ink">
                           acceso_qr_session
                         </td>
                         <td className="px-3.5 py-2.5">Propia · Técnica</td>
@@ -395,6 +404,17 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                         <td className="px-3.5 py-2.5 font-mono">
                           HttpOnly, SameSite=Lax, Secure (HTTPS), firmada HMAC-SHA256
                         </td>
+                      </tr>
+                      <tr>
+                        <td className="px-3.5 py-2.5 font-mono font-bold text-ink">
+                          entrada_qr_theme
+                        </td>
+                        <td className="px-3.5 py-2.5">LocalStorage · Preferencia UI</td>
+                        <td className="px-3.5 py-2.5">
+                          Recuerda tu elección de tema visual (Claro, Oscuro o Automático).
+                        </td>
+                        <td className="px-3.5 py-2.5">Persistente en navegador</td>
+                        <td className="px-3.5 py-2.5 font-mono">Solo local (sin envío a red)</td>
                       </tr>
                     </tbody>
                   </table>
@@ -411,16 +431,16 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
 
           {page === 'aviso-legal' && (
             <>
-              <div className="border-b border-slate-200 pb-5">
-                <p className="text-xs font-bold tracking-wider text-indigo-600 uppercase">
+              <div className="border-b border-line pb-5">
+                <p className="text-xs font-bold tracking-wider text-brand-accent uppercase">
                   Ley 34/2002 (LSSI-CE, Art. 10)
                 </p>
-                <h1 className="mt-1 text-2xl font-black text-slate-900 sm:text-3xl">
+                <h1 className="mt-1 text-2xl font-black text-ink sm:text-3xl">
                   Aviso Legal
                 </h1>
               </div>
 
-              <section className="space-y-3 text-sm leading-relaxed text-slate-700">
+              <section className="space-y-3 text-sm leading-relaxed text-muted">
                 <p>
                   En cumplimiento del artículo 10 de la Ley 34/2002, de 11 de julio, de Servicios de
                   la Sociedad de la Información y de Comercio Electrónico (LSSI-CE), se ponen a
@@ -429,31 +449,31 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                 <ul className="list-disc space-y-1.5 pl-5">
                   <li>
                     <strong>Titular / Entidad responsable:</strong>{' '}
-                    <code className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-bold text-amber-900">
+                    <code className="rounded bg-sem-warn/15 px-1.5 py-0.5 text-xs font-bold text-sem-warn">
                       [COMPLETAR_TITULAR: NOMBRE_COMPLETO_O_ASOCIACION]
                     </code>
                   </li>
                   <li>
                     <strong>NIF / CIF:</strong>{' '}
-                    <code className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-bold text-amber-900">
+                    <code className="rounded bg-sem-warn/15 px-1.5 py-0.5 text-xs font-bold text-sem-warn">
                       [COMPLETAR_TITULAR: NIF_O_CIF]
                     </code>
                   </li>
                   <li>
                     <strong>Domicilio:</strong>{' '}
-                    <code className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-bold text-amber-900">
+                    <code className="rounded bg-sem-warn/15 px-1.5 py-0.5 text-xs font-bold text-sem-warn">
                       [COMPLETAR_TITULAR: DIRECCION_FISCAL_O_SOCIAL]
                     </code>
                   </li>
                   <li>
                     <strong>Correo electrónico de contacto:</strong>{' '}
-                    <code className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-bold text-amber-900">
+                    <code className="rounded bg-sem-warn/15 px-1.5 py-0.5 text-xs font-bold text-sem-warn">
                       [COMPLETAR_TITULAR: EMAIL_CONTACTO]
                     </code>
                   </li>
                   <li>
                     <strong>Datos registrales (si aplica a asociación/empresa):</strong>{' '}
-                    <code className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-bold text-amber-900">
+                    <code className="rounded bg-sem-warn/15 px-1.5 py-0.5 text-xs font-bold text-sem-warn">
                       [COMPLETAR_TITULAR: REGISTRO_ASOCIACIONES_O_MERCANTIL_SI_PROCEDE]
                     </code>
                   </li>

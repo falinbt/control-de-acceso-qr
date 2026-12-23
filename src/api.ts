@@ -225,6 +225,65 @@ export async function adminSendPasswordReset(email: string): Promise<{
   return handleJson(res);
 }
 
+// --- MARCA PERSONALIZADA (WHITE-LABEL) ---
+
+export async function fetchGlobalBrand(): Promise<{
+  logoUrl: string;
+  hasCustomLogo: boolean;
+}> {
+  const res = await fetch('/api/brand', { credentials: 'same-origin' });
+  return handleJson(res);
+}
+
+export async function uploadGlobalBrandLogo(
+  file: File
+): Promise<{ ok: boolean; logoUrl: string; hasCustomLogo: boolean }> {
+  const fd = new FormData();
+  fd.append('logo', file);
+  const res = await fetch('/api/brand/logo', {
+    method: 'POST',
+    credentials: 'same-origin',
+    body: fd,
+  });
+  return handleJson(res);
+}
+
+export async function resetGlobalBrandLogo(): Promise<{
+  ok: boolean;
+  logoUrl: string;
+  hasCustomLogo: boolean;
+}> {
+  const res = await fetch('/api/brand/logo', {
+    method: 'DELETE',
+    credentials: 'same-origin',
+  });
+  return handleJson(res);
+}
+
+export async function uploadEventLogo(
+  slug: string,
+  file: File
+): Promise<{ ok: boolean; event: EventItem }> {
+  const fd = new FormData();
+  fd.append('logo', file);
+  const res = await fetch(`/api/events/${encodeURIComponent(slug)}/logo`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    body: fd,
+  });
+  return handleJson(res);
+}
+
+export async function resetEventLogo(
+  slug: string
+): Promise<{ ok: boolean; event: EventItem }> {
+  const res = await fetch(`/api/events/${encodeURIComponent(slug)}/logo`, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+  });
+  return handleJson(res);
+}
+
 // --- EVENTOS ---
 
 export async function fetchEvents(): Promise<{ events: EventItem[] }> {
