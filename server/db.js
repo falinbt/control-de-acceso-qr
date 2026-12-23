@@ -4,6 +4,7 @@ import { createClient } from '@libsql/client';
 import {
   getAppPassword,
   getAppUsername,
+  verifyPassword,
   hashUserPassword,
   verifyUserPassword,
   encryptAtRest,
@@ -227,6 +228,21 @@ export async function ensureSchema() {
   if (!schemaInitPromise) {
     schemaInitPromise = (async () => {
       const db = getDb();
+
+      // 0a. Credenciales personalizables del administrador principal (usuario y contraseña persistentes en Turso)
+      await db.batch(
+        [
+          `CREATE TABLE IF NOT EXISTS admin_credentials (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            username TEXT NOT NULL DEFAULT '',
+            password_hash TEXT NOT NULL DEFAULT '',
+            token_version INTEGER NOT NULL DEFAULT 1,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+          )`,
+          `INSERT OR IGNORE INTO admin_credentials (id, username, password_hash, token_version) VALUES (1, '', '', 1)`,
+        ],
+        'write'
+      );
 
       // 0. Tabla de cuentas de organizadores / gestores aprobados por admin
       await db.batch(
@@ -638,7 +654,7 @@ function mapManagerRow(row) {
   };
 }
 
-function mapEventRow(row, includePassword = false, globalLogo = '') {
+function mapEventRow(row, includePassword = false, globalLogo = '', adminUsername = '') {
   if (!row) return null;
   const plainPassword = decryptAtRest(String(row.access_password ?? ''));
   const fecha = String(row.fecha ?? '');
@@ -647,6 +663,16 @@ function mapEventRow(row, includePassword = false, globalLogo = '') {
   const eventLogo = String(row.logo_data_url ?? '');
   const managerLogo = String(row.manager_logo_data_url ?? '');
   const effectiveLogo = eventLogo || managerLogo || globalLogo || '';
+  const ownerManagerId =
+    row.owner_manager_id !== null && row.owner_manager_id !== undefined
+      ? Number(row.owner_manager_id)
+      : null;
+  const ownerUsername = String(row.owner_username ?? '');
+  const ownerDisplayName = String(row.owner_display_name ?? '').trim();
+  const effectiveAdminUser = adminUsername || getAppUsername();
+  const organizerUsername = ownerManagerId !== null ? ownerUsername : effectiveAdminUser;
+  const organizerName =
+    ownerManagerId !== null ? ownerDisplayName || ownerUsername : effectiveAdminUser;
 
   const base = {
     id: Number(row.id),
@@ -658,11 +684,10 @@ function mapEventRow(row, includePassword = false, globalLogo = '') {
     ubicacion: String(row.ubicacion ?? ''),
     logo_data_url: eventLogo,
     effective_logo_url: effectiveLogo,
-    owner_manager_id:
-      row.owner_manager_id !== null && row.owner_manager_id !== undefined
-        ? Number(row.owner_manager_id)
-        : null,
-    owner_username: String(row.owner_username ?? ''),
+    owner_manager_id: ownerManagerId,
+    owner_username: ownerUsername,
+    organizer_username: organizerUsername,
+    organizer_name: organizerName,
     anti_passback_minutes: Number(row.anti_passback_minutes ?? 0),
     created_at: String(row.created_at ?? ''),
     has_password: Boolean(plainPassword),
@@ -759,6 +784,156 @@ function computeMinutesAgo(enteredAtTs, nowTs = Date.now()) {
   if (!Number.isFinite(enteredAtTs) || enteredAtTs <= 0) return null;
   const diffMs = Math.max(0, nowTs - enteredAtTs);
   return Math.floor(diffMs / 60000);
+}
+
+// --- CREDENCIALES DEL ADMINISTRADOR PRINCIPAL (EDITABLES DESDE EL PANEL ADMIN) ---
+
+export async function getAdminCredentials() {
+  await ensureSchema();
+  const db = getDb();
+  const res = await db.execute(
+    `SELECT username, password_hash, token_version, updated_at FROM admin_credentials WHERE id = 1 LIMIT 1`
+  );
+  const row = res.rows[0];
+  const storedUser = String(row?.username ?? '').trim();
+  const storedHash = String(row?.password_hash ?? '').trim();
+  const tokenVersion = Number(row?.token_version ?? 1) || 1;
+  return {
+    username: storedUser || getAppUsername(),
+    hasCustomUsername: Boolean(storedUser),
+    hasCustomPassword: Boolean(storedHash),
+    password_hash: storedHash,
+    token_version: tokenVersion,
+    updated_at: String(row?.updated_at ?? ''),
+  };
+}
+
+export async function verifyAdminPasswordLive(rawPassword) {
+  const candidate = String(rawPassword ?? '');
+  if (!candidate) return false;
+  const creds = await getAdminCredentials();
+  if (creds.password_hash) {
+    return verifyUserPassword(candidate, creds.password_hash);
+  }
+  return verifyPassword(candidate);
+}
+
+export async function authenticateAdmin(rawUsername, rawPassword) {
+  const cleanUser = String(rawUsername ?? '').trim().toLowerCase();
+  if (!cleanUser) return { ok: false };
+  const creds = await getAdminCredentials();
+  const expectedUser = creds.username.toLowerCase();
+  const expectedBuf = Buffer.from(expectedUser, 'utf8');
+  const providedBuf = Buffer.from(cleanUser, 'utf8');
+  const userMatches =
+    expectedBuf.length === providedBuf.length && crypto.timingSafeEqual(expectedBuf, providedBuf);
+  if (!userMatches) return { ok: false };
+
+  const passOk = creds.password_hash
+    ? verifyUserPassword(String(rawPassword ?? ''), creds.password_hash)
+    : verifyPassword(String(rawPassword ?? ''));
+  if (!passOk) return { ok: false };
+
+  return {
+    ok: true,
+    username: creds.username,
+    token_version: creds.token_version,
+  };
+}
+
+export async function verifyAdminSessionLive(tokenVersion) {
+  const creds = await getAdminCredentials();
+  if (tokenVersion === null || tokenVersion === undefined) {
+    // Tokens legacy sin tokenVersion solo siguen siendo válidos mientras el admin no cambie sus credenciales
+    if (creds.token_version > 1) return null;
+  } else if (Number(tokenVersion) !== creds.token_version) {
+    return null;
+  }
+  return {
+    username: creds.username,
+    token_version: creds.token_version,
+  };
+}
+
+export async function updateAdminCredentials({
+  currentPassword = '',
+  newUsername = '',
+  newPassword = '',
+}) {
+  await ensureSchema();
+  const db = getDb();
+
+  const passValid = await verifyAdminPasswordLive(currentPassword);
+  if (!passValid) {
+    throw new Error('La contraseña actual de administrador es incorrecta.');
+  }
+
+  const current = await getAdminCredentials();
+  let nextUsername = current.username;
+  let usernameChanged = false;
+
+  const trimmedNewUser = String(newUsername ?? '').trim();
+  if (trimmedNewUser) {
+    const normalized = normalizeUsername(trimmedNewUser);
+    if (normalized.length < 3 || normalized.length > 32) {
+      throw new Error(
+        'El nombre de usuario debe tener entre 3 y 32 caracteres (solo letras, números, puntos, guiones o guion bajo).'
+      );
+    }
+    if (normalized !== current.username.toLowerCase()) {
+      const collision = await db.execute({
+        sql: `SELECT id FROM managers WHERE LOWER(username) = ? LIMIT 1`,
+        args: [normalized],
+      });
+      if (collision.rows.length > 0) {
+        throw new Error(
+          `El usuario "${normalized}" ya está asignado a un organizador. Elige otro nombre de usuario.`
+        );
+      }
+      nextUsername = normalized;
+      usernameChanged = true;
+    }
+  }
+
+  let nextPasswordHash = current.password_hash;
+  let passwordChanged = false;
+  const cleanNewPass = String(newPassword ?? '');
+  if (cleanNewPass) {
+    if (cleanNewPass.length < 6) {
+      throw new Error('La nueva contraseña debe tener al menos 6 caracteres.');
+    }
+    nextPasswordHash = hashUserPassword(cleanNewPass);
+    passwordChanged = true;
+  }
+
+  if (!usernameChanged && !passwordChanged) {
+    throw new Error('Introduce un nuevo usuario o una nueva contraseña para guardar cambios.');
+  }
+
+  const storedUsername = usernameChanged
+    ? nextUsername
+    : current.hasCustomUsername
+      ? current.username
+      : '';
+
+  await db.execute({
+    sql: `INSERT INTO admin_credentials (id, username, password_hash, token_version, updated_at)
+          VALUES (1, ?, ?, 2, CURRENT_TIMESTAMP)
+          ON CONFLICT(id) DO UPDATE SET
+            username = excluded.username,
+            password_hash = excluded.password_hash,
+            token_version = admin_credentials.token_version + 1,
+            updated_at = CURRENT_TIMESTAMP`,
+    args: [storedUsername, nextPasswordHash],
+  });
+
+  const updated = await getAdminCredentials();
+  return {
+    username: updated.username,
+    token_version: updated.token_version,
+    usernameChanged,
+    passwordChanged,
+  };
 }
 
 // --- CUENTAS DE GESTORES / ORGANIZADORES (ADMIN -> MANAGERS) ---
@@ -874,8 +1049,14 @@ export async function createManager({
       'El nombre de usuario debe tener entre 3 y 32 caracteres (solo letras, números, puntos, guiones o guion bajo).'
     );
   }
-  if (username === getAppUsername().toLowerCase() || username === 'admin') {
-    throw new Error('El nombre de usuario "admin" está reservado para el administrador principal.');
+  const currentAdmin = await getAdminCredentials();
+  if (
+    username === currentAdmin.username.toLowerCase() ||
+    username === getAppUsername().toLowerCase()
+  ) {
+    throw new Error(
+      `El nombre de usuario "${username}" está reservado para el administrador principal.`
+    );
   }
   if (cleanPass.length < 6) {
     throw new Error('La contraseña inicial debe tener al menos 6 caracteres.');
@@ -909,16 +1090,51 @@ export async function createManager({
 
 export async function updateManager(
   id,
-  { active, display_name, email, max_events, expires_at }
+  { username, active, display_name, email, max_events, expires_at }
 ) {
   await ensureSchema();
   const db = getDb();
   const existing = await findManagerById(id);
   if (!existing) return null;
 
+  let nextUsername = existing.username;
+  let usernameChanged = false;
+  if (username !== undefined) {
+    const normalized = normalizeUsername(username);
+    if (normalized.length < 3 || normalized.length > 32) {
+      throw new Error(
+        'El nombre de usuario debe tener entre 3 y 32 caracteres (solo letras, números, puntos, guiones o guion bajo).'
+      );
+    }
+    const currentAdmin = await getAdminCredentials();
+    if (
+      normalized === currentAdmin.username.toLowerCase() ||
+      normalized === getAppUsername().toLowerCase()
+    ) {
+      throw new Error(
+        `El nombre de usuario "${normalized}" está reservado para el administrador principal.`
+      );
+    }
+    if (normalized !== existing.username.toLowerCase()) {
+      const dup = await db.execute({
+        sql: `SELECT id FROM managers WHERE LOWER(username) = ? AND id != ? LIMIT 1`,
+        args: [normalized, existing.id],
+      });
+      if (dup.rows.length > 0) {
+        throw new Error(`Ya existe otro gestor con el usuario "${normalized}".`);
+      }
+      nextUsername = normalized;
+      usernameChanged = true;
+    }
+  }
+
   const nextActive = active === undefined ? existing.active : Boolean(active);
   const nextDisplay =
-    display_name === undefined ? existing.display_name : String(display_name).trim() || existing.username;
+    display_name === undefined
+      ? usernameChanged && existing.display_name === existing.username
+        ? nextUsername
+        : existing.display_name
+      : String(display_name).trim() || nextUsername;
   const nextEmail = email === undefined ? existing.email : normalizeEmail(email);
   if (nextEmail && !isValidEmail(nextEmail)) {
     throw new Error('El correo electrónico no tiene un formato válido.');
@@ -938,7 +1154,8 @@ export async function updateManager(
 
   await db.execute({
     sql: `UPDATE managers
-          SET active = ?,
+          SET username = ?,
+              active = ?,
               display_name = ?,
               email = ?,
               max_events = ?,
@@ -946,6 +1163,7 @@ export async function updateManager(
               token_version = token_version + ?
           WHERE id = ?`,
     args: [
+      nextUsername,
       nextActive ? 1 : 0,
       nextDisplay,
       nextEmail,
@@ -1194,8 +1412,9 @@ export async function listEvents(includePassword = false, ownerManagerId = null)
   const args =
     ownerManagerId !== null && ownerManagerId !== undefined ? [Number(ownerManagerId)] : [];
 
-  const [globalLogo, res] = await Promise.all([
+  const [globalLogo, adminCreds, res] = await Promise.all([
     getGlobalBrandLogo(),
+    getAdminCredentials(),
     db.execute({
       sql: `
         SELECT
@@ -1211,6 +1430,7 @@ export async function listEvents(includePassword = false, ownerManagerId = null)
           e.access_password,
           e.created_at,
           m.username AS owner_username,
+          m.display_name AS owner_display_name,
           m.logo_data_url AS manager_logo_data_url,
           COUNT(a.id) AS total,
           COALESCE(SUM(CASE WHEN a.ha_entrado = 'SÍ' THEN 1 ELSE 0 END), 0) AS entered,
@@ -1225,7 +1445,7 @@ export async function listEvents(includePassword = false, ownerManagerId = null)
       args,
     }),
   ]);
-  return res.rows.map((r) => mapEventRow(r, includePassword, globalLogo));
+  return res.rows.map((r) => mapEventRow(r, includePassword, globalLogo, adminCreds.username));
 }
 
 export async function getEventBySlug(slug, includePassword = false) {
@@ -1234,8 +1454,9 @@ export async function getEventBySlug(slug, includePassword = false) {
   const cleanSlug = String(slug || '').trim().toLowerCase();
   if (!cleanSlug) return null;
 
-  const [globalLogo, res] = await Promise.all([
+  const [globalLogo, adminCreds, res] = await Promise.all([
     getGlobalBrandLogo(),
+    getAdminCredentials(),
     db.execute({
       sql: `
         SELECT
@@ -1251,6 +1472,7 @@ export async function getEventBySlug(slug, includePassword = false) {
           e.access_password,
           e.created_at,
           m.username AS owner_username,
+          m.display_name AS owner_display_name,
           m.logo_data_url AS manager_logo_data_url,
           COUNT(a.id) AS total,
           COALESCE(SUM(CASE WHEN a.ha_entrado = 'SÍ' THEN 1 ELSE 0 END), 0) AS entered,
@@ -1265,7 +1487,7 @@ export async function getEventBySlug(slug, includePassword = false) {
     }),
   ]);
 
-  return mapEventRow(res.rows[0], includePassword, globalLogo);
+  return mapEventRow(res.rows[0], includePassword, globalLogo, adminCreds.username);
 }
 
 export async function findEventByAccessPassword(rawPassword) {
@@ -1347,7 +1569,7 @@ export async function createEvent(
 
   let storedPassword = '';
   if (cleanPassword) {
-    if (cleanPassword === getAppPassword()) {
+    if (await verifyAdminPasswordLive(cleanPassword)) {
       throw new Error(
         'La contraseña del evento no puede ser igual a la contraseña general de administrador.'
       );
@@ -1423,7 +1645,7 @@ export async function updateEventBySlug(
   if (access_password !== undefined) {
     const cleanNext = String(access_password).trim();
     if (cleanNext) {
-      if (cleanNext === getAppPassword()) {
+      if (await verifyAdminPasswordLive(cleanNext)) {
         throw new Error(
           'La contraseña del evento no puede ser igual a la contraseña general de administrador.'
         );
@@ -3223,8 +3445,9 @@ export async function getUserTicketsByEmail(rawEmail, isVerified = true) {
     };
   }
 
-  const [globalLogo, res] = await Promise.all([
+  const [globalLogo, adminCreds, res] = await Promise.all([
     getGlobalBrandLogo(),
+    getAdminCredentials(),
     db.execute({
       sql: `
         SELECT
@@ -3249,6 +3472,9 @@ export async function getUserTicketsByEmail(rawEmail, isVerified = true) {
           e.event_date AS event_date,
           e.ubicacion AS event_ubicacion,
           e.logo_data_url AS event_logo_data_url,
+          e.owner_manager_id AS event_owner_manager_id,
+          m.username AS owner_username,
+          m.display_name AS owner_display_name,
           m.logo_data_url AS manager_logo_data_url
         FROM attendees a
         INNER JOIN events e ON e.id = a.event_id
@@ -3313,6 +3539,14 @@ export async function getUserTicketsByEmail(rawEmail, isVerified = true) {
         event_date: String(row.event_date ?? ''),
         resolved_date: resolvedDate,
         ubicacion: String(row.event_ubicacion ?? ''),
+        organizer_username:
+          row.event_owner_manager_id !== null && row.event_owner_manager_id !== undefined
+            ? String(row.owner_username ?? '')
+            : adminCreds.username,
+        organizer_name:
+          row.event_owner_manager_id !== null && row.event_owner_manager_id !== undefined
+            ? String(row.owner_display_name ?? '').trim() || String(row.owner_username ?? '')
+            : adminCreds.username,
         logo_url:
           String(row.event_logo_data_url ?? '') ||
           String(row.manager_logo_data_url ?? '') ||
@@ -3364,8 +3598,9 @@ export async function getUserSingleTicket(rawEmail, attendeeId) {
   const aid = Number(attendeeId);
   if (!Number.isInteger(aid)) return null;
 
-  const [globalLogo, res] = await Promise.all([
+  const [globalLogo, adminCreds, res] = await Promise.all([
     getGlobalBrandLogo(),
+    getAdminCredentials(),
     db.execute({
       sql: `
         SELECT
@@ -3388,6 +3623,9 @@ export async function getUserSingleTicket(rawEmail, attendeeId) {
           e.event_date AS event_date,
           e.ubicacion AS event_ubicacion,
           e.logo_data_url AS event_logo_data_url,
+          e.owner_manager_id AS event_owner_manager_id,
+          m.username AS owner_username,
+          m.display_name AS owner_display_name,
           m.logo_data_url AS manager_logo_data_url
         FROM attendees a
         INNER JOIN events e ON e.id = a.event_id
@@ -3425,6 +3663,14 @@ export async function getUserSingleTicket(rawEmail, attendeeId) {
       fecha: String(row.event_fecha ?? ''),
       event_date: String(row.event_date ?? ''),
       ubicacion: String(row.event_ubicacion ?? ''),
+      organizer_username:
+        row.event_owner_manager_id !== null && row.event_owner_manager_id !== undefined
+          ? String(row.owner_username ?? '')
+          : adminCreds.username,
+      organizer_name:
+        row.event_owner_manager_id !== null && row.event_owner_manager_id !== undefined
+          ? String(row.owner_display_name ?? '').trim() || String(row.owner_username ?? '')
+          : adminCreds.username,
       logo_url:
         String(row.event_logo_data_url ?? '') ||
         String(row.manager_logo_data_url ?? '') ||

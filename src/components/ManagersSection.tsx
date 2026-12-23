@@ -15,6 +15,8 @@ import {
   RefreshCw,
   Calendar,
   Hash,
+  Pencil,
+  X,
 } from 'lucide-react';
 import type { ManagerAccount } from '../types';
 import {
@@ -34,7 +36,11 @@ function generateTempPassword(): string {
   return out;
 }
 
-export const ManagersSection: React.FC = () => {
+interface ManagersSectionProps {
+  onManagersChanged?: () => Promise<void> | void;
+}
+
+export const ManagersSection: React.FC<ManagersSectionProps> = ({ onManagersChanged }) => {
   const [managers, setManagers] = useState<ManagerAccount[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -57,6 +63,11 @@ export const ManagersSection: React.FC = () => {
   // Acciones por fila
   const [busyId, setBusyId] = useState<number | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ManagerAccount | null>(null);
+  const [editTarget, setEditTarget] = useState<ManagerAccount | null>(null);
+  const [editUsername, setEditUsername] = useState('');
+  const [editDisplayName, setEditDisplayName] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
 
   const loadManagers = useCallback(async () => {
     setLoading(true);
@@ -133,6 +144,42 @@ export const ManagersSection: React.FC = () => {
     }
   }
 
+  function openEditUserModal(m: ManagerAccount) {
+    setEditTarget(m);
+    setEditUsername(m.username);
+    setEditDisplayName(m.display_name);
+    setEditError(null);
+  }
+
+  async function handleSaveEditUser(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editTarget) return;
+    const cleanUser = editUsername.trim();
+    if (cleanUser.length < 3 || cleanUser.length > 32) {
+      setEditError('El usuario debe tener entre 3 y 32 caracteres.');
+      return;
+    }
+    setSavingEdit(true);
+    setEditError(null);
+    setError(null);
+    try {
+      const res = await updateManagerAccount(editTarget.id, {
+        username: cleanUser,
+        display_name: editDisplayName.trim() || cleanUser,
+      });
+      if (res.noticeMessage) {
+        setWelcomeText(res.noticeMessage);
+      }
+      setEditTarget(null);
+      await loadManagers();
+      if (onManagersChanged) await onManagersChanged();
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : 'No se pudo actualizar el usuario.');
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
   async function handleConfirmDelete() {
     if (!deleteTarget) return;
     setBusyId(deleteTarget.id);
@@ -141,6 +188,7 @@ export const ManagersSection: React.FC = () => {
       await deleteManagerAccount(deleteTarget.id);
       setDeleteTarget(null);
       await loadManagers();
+      if (onManagersChanged) await onManagersChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo eliminar el gestor.');
     } finally {
@@ -431,6 +479,17 @@ export const ManagersSection: React.FC = () => {
                         <button
                           type="button"
                           disabled={isBusy}
+                          onClick={() => openEditUserModal(m)}
+                          title="Cambiar nombre de usuario del organizador (solo administrador)"
+                          className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs font-bold text-ink hover:bg-brand-soft disabled:opacity-50"
+                        >
+                          <Pencil className="h-3.5 w-3.5 text-brand-accent" />
+                          Usuario
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={isBusy}
                           onClick={() => void handleResetPass(m)}
                           title="Generar nueva contraseña temporal y cerrar sesiones antiguas"
                           className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs font-bold text-ink hover:bg-brand-soft disabled:opacity-50"
@@ -455,6 +514,101 @@ export const ManagersSection: React.FC = () => {
               })}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {editTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Cambiar usuario de organizador"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-line bg-surface p-6 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h4 className="text-lg font-bold text-ink">
+                  Cambiar usuario del organizador
+                </h4>
+                <p className="mt-0.5 text-xs text-muted">
+                  Usuario actual:{' '}
+                  <span className="font-mono font-bold text-brand-accent">
+                    @{editTarget.username}
+                  </span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditTarget(null)}
+                className="rounded-lg p-1 text-muted hover:bg-brand-soft hover:text-ink"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <p className="mt-2.5 text-xs leading-relaxed text-muted">
+              Solo el administrador puede cambiar el nombre de usuario de los organizadores. El
+              nuevo usuario se actualizará automáticamente en sus eventos y en todas las entradas
+              visibles desde las cuentas de los asistentes.
+            </p>
+
+            <form onSubmit={handleSaveEditUser} className="mt-4 space-y-3.5">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-muted">
+                  Nuevo usuario de acceso *
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={3}
+                  maxLength={32}
+                  value={editUsername}
+                  onChange={(e) => setEditUsername(e.target.value)}
+                  placeholder="Ej. sala_nueva"
+                  className="w-full rounded-xl border border-line bg-bg px-3.5 py-2.5 font-mono text-sm text-ink focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-muted">
+                  Nombre / Organización
+                </label>
+                <input
+                  type="text"
+                  value={editDisplayName}
+                  onChange={(e) => setEditDisplayName(e.target.value)}
+                  placeholder="Nombre visible de la organización"
+                  className="w-full rounded-xl border border-line bg-bg px-3.5 py-2.5 text-sm text-ink focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
+                />
+              </div>
+
+              {editError && (
+                <div className="flex items-start gap-2 rounded-xl border border-sem-invalid/30 bg-sem-invalid/10 px-3 py-2 text-xs font-semibold text-sem-invalid">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{editError}</span>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={savingEdit}
+                  onClick={() => setEditTarget(null)}
+                  className="rounded-xl border border-line bg-bg px-4 py-2 text-sm font-semibold text-ink hover:bg-brand-soft"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEdit}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-brand px-4 py-2 text-sm font-bold text-on-brand hover:bg-brand-hover disabled:opacity-50"
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  {savingEdit ? 'Guardando...' : 'Guardar usuario'}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
 

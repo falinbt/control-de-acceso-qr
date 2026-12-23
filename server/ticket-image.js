@@ -106,6 +106,10 @@ export async function renderFullTicketPng(attendee, eventSettings = {}) {
   const titulo = String(eventSettings.titulo || '').trim() || 'ENTRADA DE ACCESO';
   const fecha = String(eventSettings.fecha || '').trim();
   const ubicacion = String(eventSettings.ubicacion || '').trim();
+  const organizerUsername = String(eventSettings.organizerUsername || '').trim();
+  const headerSubtitle = organizerUsername
+    ? `ENTRADA QR · ORGANIZA @${organizerUsername.toUpperCase()}`
+    : 'ENTRADA · CONTROL DE ACCESO QR';
   const logoDataUrl =
     (typeof eventSettings.logoUrl === 'string' && eventSettings.logoUrl.startsWith('data:image/')
       ? eventSettings.logoUrl
@@ -219,7 +223,7 @@ export async function renderFullTicketPng(attendee, eventSettings = {}) {
 
     <!-- Cabecera azul institucional sólido (#003DA5) -->
     <rect x="16" y="16" width="${width - 32}" height="106" fill="#003DA5" />
-    <text x="64" y="58" font-family="Inter, sans-serif" font-size="13" font-weight="700" letter-spacing="2.2" fill="#EAF1FB">ENTRADA · CONTROL DE ACCESO QR</text>
+    <text x="64" y="58" font-family="Inter, sans-serif" font-size="13" font-weight="700" letter-spacing="2.2" fill="#EAF1FB">${escapeXml(headerSubtitle)}</text>
     <text x="64" y="96" font-family="Inter, sans-serif" font-size="30" font-weight="800" fill="#FFFFFF">${escapeXml(titleDisplay)}</text>
     ${headerLogoSvg}
 

@@ -791,6 +791,7 @@ export function App() {
             eventSettings={eventSettings}
             eventLogoUrl={activeEventLogo}
             hasEventCustomLogo={Boolean(currentEvent?.logo_data_url)}
+            organizerUsername={currentEvent?.organizer_username}
             onEventSettingsChange={(next) => {
               setEventSettings(next);
               if (next.titulo.trim()) {

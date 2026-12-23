@@ -118,16 +118,42 @@ export async function createManagerAccount(payload: {
   return handleJson(res);
 }
 
+export async function updateAdminCredentials(payload: {
+  currentPassword: string;
+  newUsername?: string;
+  newPassword?: string;
+}): Promise<{
+  ok: boolean;
+  username: string;
+  usernameChanged: boolean;
+  passwordChanged: boolean;
+  manager: ManagerAccount;
+}> {
+  const res = await fetch('/api/admin/credentials', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return handleJson(res);
+}
+
 export async function updateManagerAccount(
   id: number,
   payload: Partial<{
+    username: string;
     active: boolean;
     display_name: string;
     email: string;
     max_events: number;
     expires_at: string;
   }>
-): Promise<{ ok: boolean; manager: ManagerAccount }> {
+): Promise<{
+  ok: boolean;
+  manager: ManagerAccount;
+  usernameChanged?: boolean;
+  noticeMessage?: string;
+}> {
   const res = await fetch(`/api/admin/managers/${id}`, {
     method: 'PATCH',
     credentials: 'same-origin',

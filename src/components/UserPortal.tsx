@@ -389,6 +389,11 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                   {ticket.event.ubicacion}
                 </span>
               )}
+              {ticket.event.organizer_username && (
+                <span className="inline-flex items-center gap-1 font-semibold text-white/95">
+                  Organiza: <span className="font-mono">@{ticket.event.organizer_username}</span>
+                </span>
+              )}
             </div>
           </div>
 
@@ -830,6 +835,11 @@ export const UserPortal: React.FC<UserPortalProps> = ({
 
             <p className="mt-2.5 text-xs font-bold tracking-wider text-[#526480] uppercase">
               {zoomTicket.event.titulo}
+              {zoomTicket.event.organizer_username && (
+                <span className="ml-1.5 font-mono normal-case text-[#003DA5]">
+                  · @{zoomTicket.event.organizer_username}
+                </span>
+              )}
             </p>
             <h3 className="mt-1 text-2xl font-bold text-[#0B1F44] sm:text-3xl">
               {zoomTicket.nombre} {zoomTicket.apellidos}

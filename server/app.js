@@ -8,6 +8,11 @@ import {
   getGlobalBrandLogo,
   setGlobalBrandLogo,
   setEventLogoBySlug,
+  getAdminCredentials,
+  authenticateAdmin,
+  verifyAdminPasswordLive,
+  verifyAdminSessionLive,
+  updateAdminCredentials,
   listManagers,
   findManagerById,
   authenticateManager,
@@ -65,9 +70,6 @@ import {
   buildTemplateBuffer,
 } from './excel.js';
 import {
-  getAppUsername,
-  verifyPassword,
-  verifyAdminCredentials,
   createSessionToken,
   getSessionFromRequest,
   canAccessEvent,
@@ -229,7 +231,25 @@ async function buildQrZipBuffer(attendees, eventSettings) {
   });
 }
 
-/** Middleware de autenticación con comprobación en vivo de revocación para gestores */
+function buildAdminManagerView(adminCreds) {
+  return {
+    id: 0,
+    username: adminCreds.username,
+    display_name: 'Administrador',
+    email: '',
+    logo_data_url: '',
+    active: true,
+    token_version: adminCreds.token_version ?? 1,
+    must_change_password: false,
+    max_events: 0,
+    expires_at: '',
+    is_expired: false,
+    events_count: 0,
+    created_at: '',
+  };
+}
+
+/** Middleware de autenticación con comprobación en vivo de revocación para gestores y admin */
 async function requireAuth(req, res, next) {
   try {
     const session = getSessionFromRequest(req);
@@ -239,6 +259,19 @@ async function requireAuth(req, res, next) {
         code: 'UNAUTHORIZED',
       });
       return;
+    }
+
+    if (session.role === 'admin') {
+      const liveAdmin = await verifyAdminSessionLive(session.tokenVersion);
+      if (!liveAdmin) {
+        res.setHeader('Set-Cookie', buildSessionCookieHeader(req, '', true));
+        res.status(401).json({
+          error: 'Tus credenciales de administrador cambiaron. Inicia sesión de nuevo.',
+          code: 'SESSION_REVOKED',
+        });
+        return;
+      }
+      req.adminCreds = liveAdmin;
     }
 
     if (session.role === 'manager') {
@@ -432,27 +465,27 @@ app.get('/api/auth/status', async (req, res) => {
       return;
     }
 
+    const liveAdmin = await verifyAdminSessionLive(session.tokenVersion);
+    if (!liveAdmin) {
+      res.setHeader('Set-Cookie', buildSessionCookieHeader(req, '', true));
+      res.json({
+        authenticated: false,
+        role: null,
+        allowedSlug: null,
+        userEmail: null,
+        emailVerified: false,
+        manager: null,
+      });
+      return;
+    }
+
     res.json({
       authenticated: true,
       role: 'admin',
       allowedSlug: null,
       userEmail: null,
       emailVerified: true,
-      manager: {
-        id: 0,
-        username: getAppUsername(),
-        display_name: 'Administrador',
-        email: '',
-        logo_data_url: '',
-        active: true,
-        token_version: 1,
-        must_change_password: false,
-        max_events: 0,
-        expires_at: '',
-        is_expired: false,
-        events_count: 0,
-        created_at: '',
-      },
+      manager: buildAdminManagerView(liveAdmin),
     });
   } catch (err) {
     res.status(500).json({ error: err.message || 'Error al verificar la sesión.' });
@@ -471,8 +504,12 @@ app.post('/api/auth/login', authLoginLimiter, async (req, res) => {
 
     // Modo Usuario + Contraseña (Admin o Gestor aprobado)
     if (username) {
-      if (verifyAdminCredentials(username, password)) {
-        const token = createSessionToken({ role: 'admin' });
+      const adminAuth = await authenticateAdmin(username, password);
+      if (adminAuth.ok) {
+        const token = createSessionToken({
+          role: 'admin',
+          tokenVersion: adminAuth.token_version,
+        });
         res.setHeader('Set-Cookie', buildSessionCookieHeader(req, token, false));
         res.json({
           ok: true,
@@ -481,21 +518,7 @@ app.post('/api/auth/login', authLoginLimiter, async (req, res) => {
           allowedSlug: null,
           userEmail: null,
           emailVerified: true,
-          manager: {
-            id: 0,
-            username: getAppUsername(),
-            display_name: 'Administrador',
-            email: '',
-            logo_data_url: '',
-            active: true,
-            token_version: 1,
-            must_change_password: false,
-            max_events: 0,
-            expires_at: '',
-            is_expired: false,
-            events_count: 0,
-            created_at: '',
-          },
+          manager: buildAdminManagerView(adminAuth),
         });
         return;
       }
@@ -532,8 +555,12 @@ app.post('/api/auth/login', authLoginLimiter, async (req, res) => {
     }
 
     // Modo Código / Contraseña exclusiva de evento (o retrocompatibilidad admin solo con password)
-    if (verifyPassword(password)) {
-      const token = createSessionToken({ role: 'admin' });
+    if (await verifyAdminPasswordLive(password)) {
+      const adminCreds = await getAdminCredentials();
+      const token = createSessionToken({
+        role: 'admin',
+        tokenVersion: adminCreds.token_version,
+      });
       res.setHeader('Set-Cookie', buildSessionCookieHeader(req, token, false));
       res.json({
         ok: true,
@@ -542,7 +569,7 @@ app.post('/api/auth/login', authLoginLimiter, async (req, res) => {
         allowedSlug: null,
         userEmail: null,
         emailVerified: true,
-        manager: null,
+        manager: buildAdminManagerView(adminCreds),
       });
       return;
     }
@@ -839,6 +866,7 @@ app.get('/api/user/tickets/:id/png', requireAuth, requireUser, async (req, res) 
       fecha: ticket.event.fecha,
       ubicacion: ticket.event.ubicacion,
       logoUrl: ticket.event.logo_url,
+      organizerUsername: ticket.event.organizer_username,
     });
 
     const namePart =
@@ -948,6 +976,32 @@ app.get('/api/attendees/template', requireAuth, requireStaff, async (_req, res) 
   }
 });
 
+// --- CREDENCIALES PROPIAS DEL ADMINISTRADOR (SOLO ADMIN) ---
+
+app.post('/api/admin/credentials', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const updated = await updateAdminCredentials({
+      currentPassword: req.body?.currentPassword,
+      newUsername: req.body?.newUsername,
+      newPassword: req.body?.newPassword,
+    });
+    const newToken = createSessionToken({
+      role: 'admin',
+      tokenVersion: updated.token_version,
+    });
+    res.setHeader('Set-Cookie', buildSessionCookieHeader(req, newToken, false));
+    res.json({
+      ok: true,
+      username: updated.username,
+      usernameChanged: updated.usernameChanged,
+      passwordChanged: updated.passwordChanged,
+      manager: buildAdminManagerView(updated),
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'No se pudieron actualizar las credenciales.' });
+  }
+});
+
 // --- ADMINISTRACIÓN DE CUENTAS DE GESTORES (SOLO ADMIN) ---
 
 app.get('/api/admin/managers', requireAuth, requireAdmin, async (_req, res) => {
@@ -991,12 +1045,30 @@ app.post('/api/admin/managers', requireAuth, requireAdmin, async (req, res) => {
 
 app.patch('/api/admin/managers/:id', requireAuth, requireAdmin, async (req, res) => {
   try {
+    const previous = await findManagerById(req.params.id);
+    if (!previous) {
+      res.status(404).json({ error: 'Gestor no encontrado.' });
+      return;
+    }
     const updated = await updateManager(req.params.id, req.body || {});
     if (!updated) {
       res.status(404).json({ error: 'Gestor no encontrado.' });
       return;
     }
-    res.json({ ok: true, manager: updated });
+    const usernameChanged = updated.username !== previous.username;
+    const origin = getAppOrigin(req);
+    const noticeMessage = usernameChanged
+      ? [
+          `Hola ${updated.display_name || updated.username},`,
+          '',
+          'El administrador ha actualizado tu nombre de usuario en Control de Acceso QR:',
+          `• Acceso web: ${origin}`,
+          `• Nuevo usuario: ${updated.username}`,
+          '• Contraseña: tu contraseña actual se mantiene igual.',
+        ].join('\n')
+      : undefined;
+
+    res.json({ ok: true, manager: updated, usernameChanged, noticeMessage });
   } catch (err) {
     res.status(400).json({ error: err.message || 'No se pudo actualizar el gestor.' });
   }
@@ -1597,6 +1669,7 @@ app.get('/api/events/:slug/qr-zip', requireAuth, resolveEventMiddleware, async (
           ? req.query.ubicacion
           : req.event.ubicacion,
       logoUrl: req.event.effective_logo_url,
+      organizerUsername: req.event.organizer_username,
     };
 
     const zipBuffer = await buildQrZipBuffer(attendees, eventSettings);

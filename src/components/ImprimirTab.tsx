@@ -22,6 +22,7 @@ interface ImprimirTabProps {
   eventSettings: EventSettings;
   eventLogoUrl: string;
   hasEventCustomLogo: boolean;
+  organizerUsername?: string;
   onEventSettingsChange: (next: EventSettings) => void;
   onEventUpdated: (event: EventItem) => void;
 }
@@ -32,6 +33,7 @@ export const ImprimirTab: React.FC<ImprimirTabProps> = ({
   eventSettings,
   eventLogoUrl,
   hasEventCustomLogo,
+  organizerUsername,
   onEventSettingsChange,
   onEventUpdated,
 }) => {
@@ -322,11 +324,19 @@ export const ImprimirTab: React.FC<ImprimirTabProps> = ({
                     <p className="truncate text-xs font-extrabold tracking-wide text-[#003DA5] uppercase">
                       {form.titulo.trim() || 'Entrada Oficial'}
                     </p>
-                    {(form.fecha.trim() || form.ubicacion.trim()) && (
+                    {(form.fecha.trim() || form.ubicacion.trim() || organizerUsername) && (
                       <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-medium text-[#526480]">
                         {form.fecha.trim() && <span>{form.fecha.trim()}</span>}
                         {form.fecha.trim() && form.ubicacion.trim() && <span>•</span>}
                         {form.ubicacion.trim() && <span>{form.ubicacion.trim()}</span>}
+                        {organizerUsername && (
+                          <>
+                            {(form.fecha.trim() || form.ubicacion.trim()) && <span>•</span>}
+                            <span className="font-mono font-semibold text-[#003DA5]">
+                              @{organizerUsername}
+                            </span>
+                          </>
+                        )}
                       </div>
                     )}
                   </div>

@@ -21,6 +21,7 @@ import {
   Send,
   CheckCircle2,
   ShieldAlert,
+  UserCog,
 } from 'lucide-react';
 import type { CustomTag, EventItem, LegalPageId, ManagerAccount } from '../types';
 import {
@@ -40,6 +41,7 @@ import { ManagersSection } from './ManagersSection';
 import { TagsManagerSection } from './TagsManagerSection';
 import { BlacklistSection } from './BlacklistSection';
 import { ChangePasswordModal } from './ChangePasswordModal';
+import { AdminCredentialsModal } from './AdminCredentialsModal';
 import { ThemeToggle } from './ThemeToggle';
 import { LegalFooter } from './LegalFooter';
 
@@ -97,6 +99,8 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
   const [deleteTarget, setDeleteTarget] = useState<EventItem | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
+  const [showAdminCredsModal, setShowAdminCredsModal] = useState(false);
+  const [adminCredsNotice, setAdminCredsNotice] = useState<string | null>(null);
 
   // Estado del bloque de restablecimiento de contraseña de asistentes (solo admin)
   const [smtpStatus, setSmtpStatus] = useState<{
@@ -264,13 +268,26 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
               </h1>
               <p className="text-xs font-medium text-muted">
                 {isAdmin
-                  ? 'Administrador principal · Todos los eventos'
+                  ? `Administrador principal (@${managerAccount?.username || 'admin'}) · Todos los eventos`
                   : `Organizador @${managerAccount?.username || ''} · ${managerAccount?.display_name || ''}`}
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAdminCredsNotice(null);
+                  setShowAdminCredsModal(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-surface px-3 py-2 text-xs font-bold text-ink transition hover:bg-brand-soft"
+              >
+                <UserCog className="h-3.5 w-3.5 text-brand-accent" />
+                Mi usuario y clave
+              </button>
+            )}
             {!isAdmin && managerAccount && (
               <button
                 type="button"
@@ -295,6 +312,22 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
       </header>
 
       <main className="mx-auto max-w-6xl space-y-6 px-4 py-8 sm:px-6 lg:px-8">
+        {adminCredsNotice && (
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-sem-valid/35 bg-sem-valid/10 px-4 py-3 text-sm font-semibold text-sem-valid">
+            <span className="inline-flex items-center gap-2">
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+              {adminCredsNotice}
+            </span>
+            <button
+              type="button"
+              onClick={() => setAdminCredsNotice(null)}
+              className="text-xs font-bold underline"
+            >
+              Cerrar
+            </button>
+          </div>
+        )}
+
         {/* Banner institucional limpio */}
         <section className="rounded-3xl bg-brand p-6 text-on-brand sm:p-8">
           <div className="flex flex-col gap-5 md:flex-row md:items-center md:justify-between">
@@ -563,9 +596,9 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                             <h4 className="truncate text-lg leading-snug font-bold text-ink">
                               {ev.titulo}
                             </h4>
-                            {isAdmin && ev.owner_username && (
+                            {isAdmin && (ev.organizer_username || ev.owner_username) && (
                               <span className="text-[11px] font-semibold text-brand-accent">
-                                Gestor: @{ev.owner_username}
+                                Organiza: @{ev.organizer_username || ev.owner_username}
                               </span>
                             )}
                           </div>
@@ -699,7 +732,7 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
         </section>
 
         {/* Gestión de Gestores / Organizadores (SOLO ADMIN) */}
-        {isAdmin && <ManagersSection />}
+        {isAdmin && <ManagersSection onManagersChanged={onEventsChanged} />}
 
         {/* Etiquetas personalizadas permanentes (propias de admin o del gestor) */}
         <TagsManagerSection tags={customTags} onTagsChanged={onTagsChanged} />
@@ -836,6 +869,22 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
       </main>
 
       <LegalFooter onOpenLegal={onOpenLegal} />
+
+      {/* Modal de cambio de usuario y contraseña del administrador principal */}
+      {isAdmin && showAdminCredsModal && (
+        <AdminCredentialsModal
+          currentUsername={managerAccount?.username || 'admin'}
+          onSuccess={async (updated) => {
+            onManagerUpdated(updated);
+            setShowAdminCredsModal(false);
+            setAdminCredsNotice(
+              `Credenciales actualizadas correctamente. Tu usuario actual es @${updated.username} (reflejado en tus eventos y entradas).`
+            );
+            await onEventsChanged();
+          }}
+          onClose={() => setShowAdminCredsModal(false)}
+        />
+      )}
 
       {/* Modal obligatorio o voluntario de cambio de contraseña del gestor */}
       {!isAdmin && managerAccount && (managerAccount.must_change_password || showChangePasswordModal) && (

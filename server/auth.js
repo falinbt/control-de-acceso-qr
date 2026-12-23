@@ -136,7 +136,8 @@ export function createSessionToken(claims = { role: 'admin' }) {
     userEmail: role === 'user' ? String(claims.userEmail || '').toLowerCase() : null,
     managerId: role === 'manager' ? Number(claims.managerId) : null,
     managerUsername: role === 'manager' ? String(claims.managerUsername || '').toLowerCase() : null,
-    tokenVersion: role === 'manager' ? Number(claims.tokenVersion ?? 1) : null,
+    tokenVersion:
+      role === 'manager' || role === 'admin' ? Number(claims.tokenVersion ?? 1) : null,
     exp: Date.now() + SESSION_TTL_MS,
   };
 
@@ -179,7 +180,10 @@ export function verifySessionToken(token) {
         userEmail: null,
         managerId: null,
         managerUsername: getAppUsername(),
-        tokenVersion: null,
+        tokenVersion:
+          parsed.tokenVersion !== null && parsed.tokenVersion !== undefined
+            ? Number(parsed.tokenVersion)
+            : null,
       };
     }
     if (

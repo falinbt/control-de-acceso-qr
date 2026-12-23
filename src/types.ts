@@ -57,6 +57,8 @@ export interface EventItem {
   effective_logo_url?: string;
   owner_manager_id?: number | null;
   owner_username?: string;
+  organizer_username?: string;
+  organizer_name?: string;
   anti_passback_minutes?: number;
   created_at: string;
   has_password?: boolean;
@@ -245,6 +247,8 @@ export interface UserTicket {
     event_date: string;
     resolved_date: string;
     ubicacion: string;
+    organizer_username?: string;
+    organizer_name?: string;
     logo_url?: string;
   };
 }
