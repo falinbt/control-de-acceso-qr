@@ -78,8 +78,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [orgPassword, setOrgPassword] = useState('');
   const [showOrgPassword, setShowOrgPassword] = useState(false);
 
-  // Modal solicitud de cuenta de gestor
+  // Modal solicitud de cuenta de gestor y modal "¿Has olvidado tu contraseña?"
   const [showRequestModal, setShowRequestModal] = useState(false);
+  const [showForgotModal, setShowForgotModal] = useState(false);
   const [copiedField, setCopiedField] = useState<'email' | 'subject' | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
@@ -306,6 +307,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     </div>
                   </div>
 
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => setShowForgotModal(true)}
+                      className="text-xs font-semibold text-brand-accent transition hover:underline"
+                    >
+                      ¿Has olvidado tu contraseña?
+                    </button>
+                  </div>
+
                   {error && (
                     <div className="flex items-start gap-2 rounded-xl border border-sem-invalid/30 bg-sem-invalid/10 px-3.5 py-2.5 text-sm font-medium text-sem-invalid">
                       <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -334,8 +345,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     >
                       Crear cuenta
                     </button>
-                    . ¿Olvidaste tu clave? Pídele al organizador que te envíe un correo de
-                    restablecimiento.
+                    .
                   </p>
                 </form>
               ) : (
@@ -609,6 +619,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   </div>
                 </div>
 
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setShowForgotModal(true)}
+                    className="text-xs font-semibold text-brand-accent transition hover:underline"
+                  >
+                    ¿Has olvidado tu contraseña?
+                  </button>
+                </div>
+
                 {error && (
                   <div className="flex items-start gap-2 rounded-xl border border-sem-invalid/30 bg-sem-invalid/10 px-3.5 py-2.5 text-sm font-medium text-sem-invalid">
                     <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -661,6 +681,72 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       </div>
 
       <LegalFooter onOpenLegal={onOpenLegal} />
+
+      {/* Modal informativo: ¿Has olvidado tu contraseña? */}
+      {showForgotModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-md rounded-3xl border border-line bg-surface p-6 shadow-2xl sm:p-7">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="rounded-xl bg-brand-soft p-2.5 text-brand-accent">
+                  <KeyRound className="h-5 w-5" />
+                </div>
+                <h2 className="text-lg font-extrabold text-ink">
+                  ¿Has olvidado tu contraseña?
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowForgotModal(false)}
+                aria-label="Cerrar"
+                className="rounded-lg p-1.5 text-muted hover:bg-brand-soft hover:text-ink"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3 text-sm leading-relaxed text-muted">
+              <p>
+                Por motivos de seguridad, debes{' '}
+                <strong className="text-ink">
+                  acudir al administrador o al lugar / organización del evento
+                </strong>{' '}
+                para solicitar un restablecimiento de contraseña.
+              </p>
+
+              <div className="rounded-2xl border border-line bg-bg p-4 text-xs leading-relaxed">
+                {mode === 'attendee' ? (
+                  <p>
+                    Indícales el <strong className="text-ink">correo electrónico</strong> con el que
+                    te registraste y te enviarán al momento un correo con un enlace seguro (válido
+                    durante 1 hora) para crear tu nueva contraseña.
+                  </p>
+                ) : (
+                  <p>
+                    Contacta con el <strong className="text-ink">administrador principal</strong>{' '}
+                    (o en el punto de organización del evento) para que restablezca tu clave de
+                    gestor o te facilite el código de acceso actualizado del evento.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="mt-6 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowForgotModal(false)}
+                className="rounded-xl bg-brand px-5 py-2.5 text-sm font-bold text-on-brand hover:bg-brand-hover"
+              >
+                Entendido
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal explicativo para solicitar cuenta de Gestor de Eventos */}
       {showRequestModal && (
