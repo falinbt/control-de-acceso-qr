@@ -18,6 +18,17 @@ import {
   validateAndCheckIn,
   toggleAttendeeStatus,
   clearAllAttendees,
+  normalizeEmail,
+  isValidEmail,
+  findUserByEmail,
+  findUserById,
+  registerUser,
+  authenticateUser,
+  createPasswordResetToken,
+  verifyPasswordResetToken,
+  consumeResetTokenAndUpdatePassword,
+  getUserTicketsByEmail,
+  getUserSingleTicket,
 } from './db.js';
 import { renderFullTicketPng } from './ticket-image.js';
 import {
@@ -33,7 +44,13 @@ import {
   buildSessionCookieHeader,
   requireAuth,
   requireAdmin,
+  requireUser,
 } from './auth.js';
+import {
+  isMailerConfigured,
+  getMailerSender,
+  sendPasswordResetEmail,
+} from './mailer.js';
 
 export const app = express();
 app.set('trust proxy', 1);
@@ -60,6 +77,15 @@ function sanitizeFilenamePart(str) {
     .replace(/[^a-zA-Z0-9_-]+/g, '_')
     .replace(/_+/g, '_')
     .replace(/^_|_$/g, '');
+}
+
+function getAppOrigin(req) {
+  const configured = process.env.APP_URL?.trim();
+  if (configured) return configured.replace(/\/+$/, '');
+  const proto =
+    req.headers['x-forwarded-proto'] || (req.secure ? 'https' : 'http');
+  const host = req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3001';
+  return `${proto}://${host}`;
 }
 
 async function buildQrZipBuffer(attendees, eventSettings) {
@@ -133,6 +159,7 @@ app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
     database: 'turso',
+    smtpConfigured: isMailerConfigured(),
     timestamp: new Date().toISOString(),
   });
 });
@@ -141,20 +168,53 @@ app.get('/api/auth/status', async (req, res) => {
   try {
     const session = getSessionFromRequest(req);
     if (!session) {
-      res.json({ authenticated: false, role: null, allowedSlug: null });
+      res.json({
+        authenticated: false,
+        role: null,
+        allowedSlug: null,
+        userEmail: null,
+      });
       return;
     }
+
     if (session.role === 'event') {
       const ev = await getEventBySlug(session.eventSlug, false);
       if (!ev || ev.id !== session.eventId) {
         res.setHeader('Set-Cookie', buildSessionCookieHeader(req, '', true));
-        res.json({ authenticated: false, role: null, allowedSlug: null });
+        res.json({
+          authenticated: false,
+          role: null,
+          allowedSlug: null,
+          userEmail: null,
+        });
         return;
       }
       res.json({
         authenticated: true,
         role: 'event',
         allowedSlug: ev.slug,
+        userEmail: null,
+      });
+      return;
+    }
+
+    if (session.role === 'user') {
+      const user = await findUserById(session.userId);
+      if (!user) {
+        res.setHeader('Set-Cookie', buildSessionCookieHeader(req, '', true));
+        res.json({
+          authenticated: false,
+          role: null,
+          allowedSlug: null,
+          userEmail: null,
+        });
+        return;
+      }
+      res.json({
+        authenticated: true,
+        role: 'user',
+        allowedSlug: null,
+        userEmail: user.email,
       });
       return;
     }
@@ -163,12 +223,14 @@ app.get('/api/auth/status', async (req, res) => {
       authenticated: true,
       role: 'admin',
       allowedSlug: null,
+      userEmail: null,
     });
   } catch (err) {
     res.status(500).json({ error: err.message || 'Error al verificar la sesión.' });
   }
 });
 
+// Login de Organizador (Admin) o Contraseña Exclusiva de Evento
 app.post('/api/auth/login', async (req, res) => {
   try {
     const password = String(req.body?.password ?? '');
@@ -185,6 +247,7 @@ app.post('/api/auth/login', async (req, res) => {
         authenticated: true,
         role: 'admin',
         allowedSlug: null,
+        userEmail: null,
       });
       return;
     }
@@ -202,6 +265,7 @@ app.post('/api/auth/login', async (req, res) => {
         authenticated: true,
         role: 'event',
         allowedSlug: matchedEvent.slug,
+        userEmail: null,
       });
       return;
     }
@@ -214,7 +278,200 @@ app.post('/api/auth/login', async (req, res) => {
 
 app.post('/api/auth/logout', (req, res) => {
   res.setHeader('Set-Cookie', buildSessionCookieHeader(req, '', true));
-  res.json({ ok: true, authenticated: false, role: null, allowedSlug: null });
+  res.json({
+    ok: true,
+    authenticated: false,
+    role: null,
+    allowedSlug: null,
+    userEmail: null,
+  });
+});
+
+// --- AUTENTICACIÓN DE USUARIOS ASISTENTES (CORREO + CONTRASEÑA + RESTABLECER) ---
+
+app.post('/api/user-auth/check-email', async (req, res) => {
+  try {
+    const email = normalizeEmail(req.body?.email);
+    if (!isValidEmail(email)) {
+      res.status(400).json({ error: 'Introduce un correo electrónico válido.' });
+      return;
+    }
+    const existing = await findUserByEmail(email);
+    res.json({
+      ok: true,
+      email,
+      exists: Boolean(existing),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Error al comprobar el correo.' });
+  }
+});
+
+app.post('/api/user-auth/register', async (req, res) => {
+  try {
+    const { email, password } = req.body || {};
+    const user = await registerUser(email, password);
+    const token = createSessionToken({
+      role: 'user',
+      userId: user.id,
+      userEmail: user.email,
+    });
+    res.setHeader('Set-Cookie', buildSessionCookieHeader(req, token, false));
+    res.status(201).json({
+      ok: true,
+      authenticated: true,
+      role: 'user',
+      allowedSlug: null,
+      userEmail: user.email,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'No se pudo crear la cuenta.' });
+  }
+});
+
+app.post('/api/user-auth/login', async (req, res) => {
+  try {
+    const { email, password } = req.body || {};
+    const user = await authenticateUser(email, password);
+    if (!user) {
+      res.status(401).json({
+        error: 'Correo o contraseña incorrectos. Si olvidaste tu clave, pídele al organizador que te envíe un correo de restablecimiento.',
+      });
+      return;
+    }
+
+    const token = createSessionToken({
+      role: 'user',
+      userId: user.id,
+      userEmail: user.email,
+    });
+    res.setHeader('Set-Cookie', buildSessionCookieHeader(req, token, false));
+    res.json({
+      ok: true,
+      authenticated: true,
+      role: 'user',
+      allowedSlug: null,
+      userEmail: user.email,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Error al iniciar sesión.' });
+  }
+});
+
+app.get('/api/user-auth/reset-token', async (req, res) => {
+  try {
+    const token = String(req.query.token || '');
+    const verified = await verifyPasswordResetToken(token);
+    if (!verified) {
+      res.json({ valid: false });
+      return;
+    }
+    res.json({ valid: true, email: verified.email });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Error al validar el enlace.' });
+  }
+});
+
+app.post('/api/user-auth/reset-password', async (req, res) => {
+  try {
+    const { token, password } = req.body || {};
+    const user = await consumeResetTokenAndUpdatePassword(token, password);
+
+    const sessionToken = createSessionToken({
+      role: 'user',
+      userId: user.id,
+      userEmail: user.email,
+    });
+    res.setHeader('Set-Cookie', buildSessionCookieHeader(req, sessionToken, false));
+    res.json({
+      ok: true,
+      authenticated: true,
+      role: 'user',
+      allowedSlug: null,
+      userEmail: user.email,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'No se pudo restablecer la contraseña.' });
+  }
+});
+
+// --- PORTAL DE ENTRADAS DEL USUARIO ---
+
+app.get('/api/user/tickets', requireAuth, requireUser, async (req, res) => {
+  try {
+    const data = await getUserTicketsByEmail(req.session.userEmail);
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Error al cargar tus entradas.' });
+  }
+});
+
+app.get('/api/user/tickets/:id/png', requireAuth, requireUser, async (req, res) => {
+  try {
+    const ticket = await getUserSingleTicket(req.session.userEmail, req.params.id);
+    if (!ticket) {
+      res.status(404).json({ error: 'Entrada no encontrada para tu cuenta.' });
+      return;
+    }
+
+    const pngBuffer = await renderFullTicketPng(ticket, {
+      titulo: ticket.event.titulo,
+      fecha: ticket.event.fecha,
+      ubicacion: ticket.event.ubicacion,
+    });
+
+    const namePart =
+      sanitizeFilenamePart(`${ticket.event.titulo}_${ticket.nombre}_${ticket.apellidos}`) ||
+      sanitizeFilenamePart(ticket.codigo_unico) ||
+      `entrada_${ticket.id}`;
+
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Content-Disposition', `attachment; filename="${namePart}.png"`);
+    res.send(pngBuffer);
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Error al descargar la entrada.' });
+  }
+});
+
+// --- ADMINISTRACIÓN DE RESTABLECIMIENTO DE CONTRASEÑAS (SOLO ADMIN) ---
+
+app.get('/api/admin/smtp-status', requireAuth, requireAdmin, (_req, res) => {
+  res.json({
+    configured: isMailerConfigured(),
+    sender: getMailerSender(),
+  });
+});
+
+app.post('/api/admin/send-password-reset', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const email = req.body?.email;
+    const { user, rawToken } = await createPasswordResetToken(email);
+    const origin = getAppOrigin(req);
+    const resetUrl = `${origin}/restablecer?token=${encodeURIComponent(rawToken)}`;
+
+    if (isMailerConfigured()) {
+      await sendPasswordResetEmail({ to: user.email, resetUrl });
+      res.json({
+        ok: true,
+        sent: true,
+        email: user.email,
+        message: `Correo de restablecimiento enviado correctamente a ${user.email} (caduca en 1 hora).`,
+      });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      sent: false,
+      email: user.email,
+      resetUrl,
+      message: `Enlace de restablecimiento creado para ${user.email}, pero todavía no está configurada la cuenta de Gmail (SMTP_USER y SMTP_PASS). Puedes copiar y enviarle el enlace manualmente o configurar Gmail en .env / Vercel.`,
+    });
+  } catch (err) {
+    res.status(400).json({
+      error: err.message || 'No se pudo enviar el correo de restablecimiento.',
+    });
+  }
 });
 
 // --- PLANTILLA GLOBAL EXCEL ---
@@ -265,6 +522,7 @@ app.put('/api/events/:slug', requireAuth, resolveEventMiddleware, async (req, re
     const payload = {
       titulo: req.body?.titulo,
       fecha: req.body?.fecha,
+      event_date: req.body?.event_date,
       ubicacion: req.body?.ubicacion,
     };
     if (req.session.role === 'admin' && req.body?.access_password !== undefined) {

@@ -8,6 +8,7 @@ import type {
   Stats,
   Attendee,
   UploadResponse,
+  UserTicketsResponse,
 } from './types';
 
 export class UnauthorizedError extends Error {
@@ -48,7 +49,7 @@ async function handleJson<T>(res: Response): Promise<T> {
   return data as T;
 }
 
-// --- AUTH ---
+// --- AUTH ORGANIZADOR / GENERAL ---
 
 export async function fetchAuthStatus(): Promise<AuthState> {
   const res = await fetch('/api/auth/status', { credentials: 'same-origin' });
@@ -76,6 +77,112 @@ export async function logoutSession(): Promise<void> {
     method: 'POST',
     credentials: 'same-origin',
   });
+}
+
+// --- AUTH ASISTENTES (CORREO + CONTRASEÑA + RESTABLECER) ---
+
+export async function checkUserEmail(
+  email: string
+): Promise<{ ok: boolean; email: string; exists: boolean }> {
+  const res = await fetch('/api/user-auth/check-email', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email }),
+  });
+  return handleJson(res);
+}
+
+export async function registerUserAccount(
+  email: string,
+  password: string
+): Promise<AuthState & { ok: boolean }> {
+  const res = await fetch('/api/user-auth/register', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'No se pudo crear la cuenta.');
+  }
+  return data;
+}
+
+export async function loginUserAccount(
+  email: string,
+  password: string
+): Promise<AuthState & { ok: boolean }> {
+  const res = await fetch('/api/user-auth/login', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Correo o contraseña incorrectos.');
+  }
+  return data;
+}
+
+export async function verifyResetToken(
+  token: string
+): Promise<{ valid: boolean; email?: string }> {
+  const res = await fetch(
+    `/api/user-auth/reset-token?token=${encodeURIComponent(token)}`,
+    { credentials: 'same-origin' }
+  );
+  return handleJson(res);
+}
+
+export async function resetUserPassword(
+  token: string,
+  password: string
+): Promise<AuthState & { ok: boolean }> {
+  const res = await fetch('/api/user-auth/reset-password', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token, password }),
+  });
+  return handleJson(res);
+}
+
+// --- PORTAL DE ENTRADAS DEL USUARIO ---
+
+export async function fetchUserTickets(): Promise<UserTicketsResponse> {
+  const res = await fetch('/api/user/tickets', { credentials: 'same-origin' });
+  return handleJson<UserTicketsResponse>(res);
+}
+
+// --- ADMIN: RESTABLECER CONTRASEÑAS DE USUARIOS ---
+
+export async function fetchSmtpStatus(): Promise<{
+  configured: boolean;
+  sender: string;
+}> {
+  const res = await fetch('/api/admin/smtp-status', {
+    credentials: 'same-origin',
+  });
+  return handleJson(res);
+}
+
+export async function adminSendPasswordReset(email: string): Promise<{
+  ok: boolean;
+  sent: boolean;
+  email: string;
+  message: string;
+  resetUrl?: string;
+}> {
+  const res = await fetch('/api/admin/send-password-reset', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email }),
+  });
+  return handleJson(res);
 }
 
 // --- EVENTOS ---

@@ -1,10 +1,40 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
 import { createClient } from '@libsql/client';
-import { getAppPassword } from './auth.js';
+import { getAppPassword, hashUserPassword, verifyUserPassword } from './auth.js';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const APP_TIMEZONE = process.env.APP_TIMEZONE || 'Europe/Madrid';
+const RESET_TOKEN_TTL_MS = 60 * 60 * 1000; // 1 hora
+
+const SPANISH_MONTHS = {
+  enero: '01',
+  ene: '01',
+  febrero: '02',
+  feb: '02',
+  marzo: '03',
+  mar: '03',
+  abril: '04',
+  abr: '04',
+  mayo: '05',
+  may: '05',
+  junio: '06',
+  jun: '06',
+  julio: '07',
+  jul: '07',
+  agosto: '08',
+  ago: '08',
+  septiembre: '09',
+  setiembre: '09',
+  sep: '09',
+  sept: '09',
+  octubre: '10',
+  oct: '10',
+  noviembre: '11',
+  nov: '11',
+  diciembre: '12',
+  dic: '12',
+};
 
 let clientInstance = null;
 let schemaInitPromise = null;
@@ -40,6 +70,95 @@ export function slugifyEventName(text) {
   return base || `evento-${crypto.randomBytes(3).toString('hex')}`;
 }
 
+export function normalizeEmail(raw) {
+  return String(raw ?? '').trim().toLowerCase();
+}
+
+export function isValidEmail(raw) {
+  const email = normalizeEmail(raw);
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email);
+}
+
+export function getTodayIsoDate() {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: APP_TIMEZONE,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date());
+    const y = parts.find((p) => p.type === 'year')?.value;
+    const m = parts.find((p) => p.type === 'month')?.value;
+    const d = parts.find((p) => p.type === 'day')?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {
+    // fallback
+  }
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function formatIsoDateSpanish(isoDate) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(isoDate || ''))) return '';
+  const [y, m, d] = isoDate.split('-').map(Number);
+  try {
+    return new Intl.DateTimeFormat('es-ES', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+      timeZone: 'UTC',
+    }).format(new Date(Date.UTC(y, m - 1, d)));
+  } catch {
+    return isoDate;
+  }
+}
+
+/**
+ * Resuelve una fecha YYYY-MM-DD fiable a partir de event_date o del texto libre fecha
+ * (ej. "19 diciembre 2026, 13:00h" -> "2026-12-19").
+ */
+export function resolveEventIsoDate(eventDateRaw, fechaTextRaw) {
+  const direct = String(eventDateRaw ?? '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(direct)) {
+    return direct;
+  }
+
+  const text = String(fechaTextRaw ?? '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+  if (!text) return '';
+
+  // YYYY-MM-DD en el texto
+  const isoMatch = text.match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (isoMatch) {
+    const [, y, m, d] = isoMatch;
+    return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+  }
+
+  // DD/MM/YYYY o DD-MM-YYYY
+  const dmyMatch = text.match(/(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+  if (dmyMatch) {
+    const [, d, m, y] = dmyMatch;
+    return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+  }
+
+  // "19 diciembre 2026" o "18 de mayo de 2026"
+  const esMatch = text.match(
+    /(\d{1,2})\s+(?:de\s+)?([a-z]+)\s+(?:de\s+|del\s+)?(\d{4})/
+  );
+  if (esMatch) {
+    const [, d, monthWord, y] = esMatch;
+    const monthNum = SPANISH_MONTHS[monthWord];
+    if (monthNum) {
+      return `${y}-${monthNum}-${d.padStart(2, '0')}`;
+    }
+  }
+
+  return '';
+}
+
 export async function ensureSchema() {
   if (!schemaInitPromise) {
     schemaInitPromise = (async () => {
@@ -52,24 +171,28 @@ export async function ensureSchema() {
           slug TEXT NOT NULL UNIQUE,
           titulo TEXT NOT NULL,
           fecha TEXT NOT NULL DEFAULT '',
+          event_date TEXT NOT NULL DEFAULT '',
           ubicacion TEXT NOT NULL DEFAULT '',
           access_password TEXT NOT NULL DEFAULT '',
           created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
       `);
 
-      // Asegurar columna access_password en bases existentes
       const eventColsRes = await db.execute(`PRAGMA table_info(events)`);
-      const hasAccessPassword = eventColsRes.rows.some(
-        (r) => String(r.name) === 'access_password'
-      );
-      if (!hasAccessPassword) {
+      const eventColNames = new Set(eventColsRes.rows.map((r) => String(r.name)));
+
+      if (!eventColNames.has('access_password')) {
         await db.execute(
           `ALTER TABLE events ADD COLUMN access_password TEXT NOT NULL DEFAULT ''`
         );
       }
+      if (!eventColNames.has('event_date')) {
+        await db.execute(
+          `ALTER TABLE events ADD COLUMN event_date TEXT NOT NULL DEFAULT ''`
+        );
+      }
 
-      // 2. Comprobar si attendees existe y si ya tiene event_id
+      // 2. Tabla de asistentes por evento
       const tableCheck = await db.execute(
         `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'attendees'`
       );
@@ -92,6 +215,7 @@ export async function ensureSchema() {
             )`,
             `CREATE INDEX IF NOT EXISTS idx_attendees_event_id ON attendees (event_id)`,
             `CREATE INDEX IF NOT EXISTS idx_attendees_event_code ON attendees (event_id, UPPER(codigo_unico))`,
+            `CREATE INDEX IF NOT EXISTS idx_attendees_email_lower ON attendees (LOWER(TRIM(email)))`,
           ],
           'write'
         );
@@ -100,7 +224,6 @@ export async function ensureSchema() {
         const hasEventId = colsRes.rows.some((r) => String(r.name) === 'event_id');
 
         if (!hasEventId) {
-          // Migración automática sin pérdida de datos desde el esquema de evento único
           const existingCountRes = await db.execute(`SELECT COUNT(*) AS cnt FROM attendees`);
           const existingCount = Number(existingCountRes.rows[0]?.cnt || 0);
 
@@ -126,8 +249,14 @@ export async function ensureSchema() {
             const titulo = legacySettings.titulo || 'Evento Principal';
             const slug = slugifyEventName(titulo);
             const evInsert = await db.execute({
-              sql: `INSERT OR IGNORE INTO events (slug, titulo, fecha, ubicacion) VALUES (?, ?, ?, ?)`,
-              args: [slug, titulo, legacySettings.fecha, legacySettings.ubicacion],
+              sql: `INSERT OR IGNORE INTO events (slug, titulo, fecha, event_date, ubicacion) VALUES (?, ?, ?, ?, ?)`,
+              args: [
+                slug,
+                titulo,
+                legacySettings.fecha,
+                resolveEventIsoDate('', legacySettings.fecha),
+                legacySettings.ubicacion,
+              ],
             });
             if (evInsert.lastInsertRowid) {
               defaultEventId = Number(evInsert.lastInsertRowid);
@@ -171,11 +300,39 @@ export async function ensureSchema() {
               `ALTER TABLE attendees_v2 RENAME TO attendees`,
               `CREATE INDEX IF NOT EXISTS idx_attendees_event_id ON attendees (event_id)`,
               `CREATE INDEX IF NOT EXISTS idx_attendees_event_code ON attendees (event_id, UPPER(codigo_unico))`,
+              `CREATE INDEX IF NOT EXISTS idx_attendees_email_lower ON attendees (LOWER(TRIM(email)))`,
             ],
             'write'
           );
+        } else {
+          await db.execute(
+            `CREATE INDEX IF NOT EXISTS idx_attendees_email_lower ON attendees (LOWER(TRIM(email)))`
+          );
         }
       }
+
+      // 3. Tablas de usuarios asistentes y tokens de restablecimiento de contraseña
+      await db.batch(
+        [
+          `CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            email TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+          )`,
+          `CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users (LOWER(email))`,
+          `CREATE TABLE IF NOT EXISTS password_reset_tokens (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            token_hash TEXT NOT NULL UNIQUE,
+            expires_at INTEGER NOT NULL,
+            used INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+          )`,
+          `CREATE INDEX IF NOT EXISTS idx_reset_tokens_hash ON password_reset_tokens (token_hash)`,
+        ],
+        'write'
+      );
     })().catch((err) => {
       schemaInitPromise = null;
       throw err;
@@ -187,11 +344,17 @@ export async function ensureSchema() {
 function mapEventRow(row, includePassword = false) {
   if (!row) return null;
   const accessPassword = String(row.access_password ?? '');
+  const fecha = String(row.fecha ?? '');
+  const eventDate = String(row.event_date ?? '');
+  const resolvedDate = resolveEventIsoDate(eventDate, fecha);
+
   const base = {
     id: Number(row.id),
     slug: String(row.slug ?? ''),
     titulo: String(row.titulo ?? ''),
-    fecha: String(row.fecha ?? ''),
+    fecha,
+    event_date: eventDate,
+    resolved_date: resolvedDate,
     ubicacion: String(row.ubicacion ?? ''),
     created_at: String(row.created_at ?? ''),
     has_password: Boolean(accessPassword),
@@ -277,6 +440,7 @@ export async function listEvents(includePassword = false) {
       e.slug,
       e.titulo,
       e.fecha,
+      e.event_date,
       e.ubicacion,
       e.access_password,
       e.created_at,
@@ -304,6 +468,7 @@ export async function getEventBySlug(slug, includePassword = false) {
         e.slug,
         e.titulo,
         e.fecha,
+        e.event_date,
         e.ubicacion,
         e.access_password,
         e.created_at,
@@ -328,7 +493,7 @@ export async function findEventByAccessPassword(rawPassword) {
   if (!candidate) return null;
 
   const res = await db.execute({
-    sql: `SELECT id, slug, titulo, fecha, ubicacion, access_password, created_at
+    sql: `SELECT id, slug, titulo, fecha, event_date, ubicacion, access_password, created_at
           FROM events
           WHERE access_password != '' AND access_password = ?
           LIMIT 1`,
@@ -341,6 +506,7 @@ export async function findEventByAccessPassword(rawPassword) {
 export async function createEvent({
   titulo = '',
   fecha = '',
+  event_date = '',
   ubicacion = '',
   access_password = '',
 }) {
@@ -348,7 +514,13 @@ export async function createEvent({
   const db = getDb();
 
   const cleanTitulo = String(titulo).trim();
-  const cleanFecha = String(fecha).trim();
+  const cleanEventDate = /^\d{4}-\d{2}-\d{2}$/.test(String(event_date ?? '').trim())
+    ? String(event_date).trim()
+    : '';
+  let cleanFecha = String(fecha).trim();
+  if (!cleanFecha && cleanEventDate) {
+    cleanFecha = formatIsoDateSpanish(cleanEventDate);
+  }
   const cleanUbicacion = String(ubicacion).trim();
   const cleanPassword = String(access_password ?? '').trim();
 
@@ -386,8 +558,15 @@ export async function createEvent({
   }
 
   await db.execute({
-    sql: `INSERT INTO events (slug, titulo, fecha, ubicacion, access_password) VALUES (?, ?, ?, ?, ?)`,
-    args: [candidateSlug, cleanTitulo, cleanFecha, cleanUbicacion, cleanPassword],
+    sql: `INSERT INTO events (slug, titulo, fecha, event_date, ubicacion, access_password) VALUES (?, ?, ?, ?, ?, ?)`,
+    args: [
+      candidateSlug,
+      cleanTitulo,
+      cleanFecha,
+      cleanEventDate,
+      cleanUbicacion,
+      cleanPassword,
+    ],
   });
 
   return getEventBySlug(candidateSlug, true);
@@ -395,7 +574,7 @@ export async function createEvent({
 
 export async function updateEventBySlug(
   slug,
-  { titulo = '', fecha = '', ubicacion = '', access_password }
+  { titulo = '', fecha = '', event_date, ubicacion = '', access_password }
 ) {
   await ensureSchema();
   const db = getDb();
@@ -403,7 +582,15 @@ export async function updateEventBySlug(
   if (!existing) return null;
 
   const nextTitulo = String(titulo).trim() || existing.titulo;
-  const nextFecha = String(fecha).trim();
+  let nextEventDate = existing.event_date || '';
+  if (event_date !== undefined) {
+    const trimmedDate = String(event_date ?? '').trim();
+    nextEventDate = /^\d{4}-\d{2}-\d{2}$/.test(trimmedDate) ? trimmedDate : '';
+  }
+  let nextFecha = String(fecha).trim();
+  if (!nextFecha && nextEventDate) {
+    nextFecha = formatIsoDateSpanish(nextEventDate);
+  }
   const nextUbicacion = String(ubicacion).trim();
   let nextPassword = existing.access_password || '';
 
@@ -428,8 +615,15 @@ export async function updateEventBySlug(
   }
 
   await db.execute({
-    sql: `UPDATE events SET titulo = ?, fecha = ?, ubicacion = ?, access_password = ? WHERE id = ?`,
-    args: [nextTitulo, nextFecha, nextUbicacion, nextPassword, existing.id],
+    sql: `UPDATE events SET titulo = ?, fecha = ?, event_date = ?, ubicacion = ?, access_password = ? WHERE id = ?`,
+    args: [
+      nextTitulo,
+      nextFecha,
+      nextEventDate,
+      nextUbicacion,
+      nextPassword,
+      existing.id,
+    ],
   });
 
   return getEventBySlug(existing.slug, true);
@@ -814,4 +1008,365 @@ export async function clearAllAttendees(eventId) {
   const eid = Number(eventId);
   await db.execute({ sql: 'DELETE FROM attendees WHERE event_id = ?', args: [eid] });
   return { stats: await getStats(eid) };
+}
+
+// --- USUARIOS ASISTENTES, PORTAL DE ENTRADAS Y RESTABLECIMIENTO DE CONTRASEÑA ---
+
+export async function findUserByEmail(rawEmail) {
+  await ensureSchema();
+  const db = getDb();
+  const email = normalizeEmail(rawEmail);
+  if (!email) return null;
+
+  const res = await db.execute({
+    sql: `SELECT id, email, password_hash, created_at FROM users WHERE LOWER(email) = ? LIMIT 1`,
+    args: [email],
+  });
+  const row = res.rows[0];
+  if (!row) return null;
+  return {
+    id: Number(row.id),
+    email: String(row.email),
+    password_hash: String(row.password_hash),
+    created_at: String(row.created_at ?? ''),
+  };
+}
+
+export async function findUserById(id) {
+  await ensureSchema();
+  const db = getDb();
+  const uid = Number(id);
+  if (!Number.isInteger(uid)) return null;
+
+  const res = await db.execute({
+    sql: `SELECT id, email, created_at FROM users WHERE id = ? LIMIT 1`,
+    args: [uid],
+  });
+  const row = res.rows[0];
+  if (!row) return null;
+  return {
+    id: Number(row.id),
+    email: String(row.email),
+    created_at: String(row.created_at ?? ''),
+  };
+}
+
+export async function registerUser(rawEmail, rawPassword) {
+  await ensureSchema();
+  const db = getDb();
+
+  const email = normalizeEmail(rawEmail);
+  const password = String(rawPassword ?? '');
+
+  if (!isValidEmail(email)) {
+    throw new Error('Introduce un correo electrónico válido.');
+  }
+  if (password.length < 6) {
+    throw new Error('La contraseña debe tener al menos 6 caracteres.');
+  }
+
+  const existing = await findUserByEmail(email);
+  if (existing) {
+    throw new Error(
+      'Este correo electrónico ya tiene una cuenta creada. Inicia sesión con tu contraseña.'
+    );
+  }
+
+  const passwordHash = hashUserPassword(password);
+  const res = await db.execute({
+    sql: `INSERT INTO users (email, password_hash) VALUES (?, ?)`,
+    args: [email, passwordHash],
+  });
+
+  return {
+    id: Number(res.lastInsertRowid),
+    email,
+  };
+}
+
+export async function authenticateUser(rawEmail, rawPassword) {
+  const email = normalizeEmail(rawEmail);
+  if (!isValidEmail(email)) return null;
+
+  const user = await findUserByEmail(email);
+  if (!user) return null;
+
+  if (!verifyUserPassword(String(rawPassword ?? ''), user.password_hash)) {
+    return null;
+  }
+
+  return {
+    id: user.id,
+    email: user.email,
+  };
+}
+
+export async function deleteUserByEmail(rawEmail) {
+  await ensureSchema();
+  const db = getDb();
+  const user = await findUserByEmail(rawEmail);
+  if (!user) return false;
+  await db.batch(
+    [
+      { sql: `DELETE FROM password_reset_tokens WHERE user_id = ?`, args: [user.id] },
+      { sql: `DELETE FROM users WHERE id = ?`, args: [user.id] },
+    ],
+    'write'
+  );
+  return true;
+}
+
+export async function createPasswordResetToken(rawEmail) {
+  await ensureSchema();
+  const db = getDb();
+  const email = normalizeEmail(rawEmail);
+
+  if (!isValidEmail(email)) {
+    throw new Error('Introduce un correo electrónico válido.');
+  }
+
+  const user = await findUserByEmail(email);
+  if (!user) {
+    throw new Error(
+      `El correo "${email}" todavía no tiene cuenta creada en la web. Puede entrar directamente con su correo y elegir su primera contraseña.`
+    );
+  }
+
+  const rawToken = crypto.randomBytes(32).toString('hex');
+  const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+  const expiresAt = Date.now() + RESET_TOKEN_TTL_MS;
+
+  await db.execute({
+    sql: `INSERT INTO password_reset_tokens (user_id, token_hash, expires_at, used) VALUES (?, ?, ?, 0)`,
+    args: [user.id, tokenHash, expiresAt],
+  });
+
+  return {
+    user: { id: user.id, email: user.email },
+    rawToken,
+    expiresAt,
+  };
+}
+
+export async function verifyPasswordResetToken(rawToken) {
+  await ensureSchema();
+  const db = getDb();
+  const cleanToken = String(rawToken ?? '').trim();
+  if (!cleanToken) return null;
+
+  const tokenHash = crypto.createHash('sha256').update(cleanToken).digest('hex');
+  const res = await db.execute({
+    sql: `
+      SELECT t.id AS token_id, t.user_id, t.expires_at, t.used, u.email
+      FROM password_reset_tokens t
+      INNER JOIN users u ON u.id = t.user_id
+      WHERE t.token_hash = ?
+      LIMIT 1
+    `,
+    args: [tokenHash],
+  });
+
+  const row = res.rows[0];
+  if (!row) return null;
+  if (Number(row.used) !== 0) return null;
+  if (Date.now() > Number(row.expires_at)) return null;
+
+  return {
+    tokenId: Number(row.token_id),
+    userId: Number(row.user_id),
+    email: String(row.email),
+  };
+}
+
+export async function consumeResetTokenAndUpdatePassword(rawToken, newPassword) {
+  await ensureSchema();
+  const db = getDb();
+  const pass = String(newPassword ?? '');
+  if (pass.length < 6) {
+    throw new Error('La nueva contraseña debe tener al menos 6 caracteres.');
+  }
+
+  const verified = await verifyPasswordResetToken(rawToken);
+  if (!verified) {
+    throw new Error(
+      'El enlace de restablecimiento no es válido o ha caducado. Pide uno nuevo al organizador.'
+    );
+  }
+
+  const newHash = hashUserPassword(pass);
+  await db.batch(
+    [
+      {
+        sql: `UPDATE users SET password_hash = ? WHERE id = ?`,
+        args: [newHash, verified.userId],
+      },
+      {
+        sql: `UPDATE password_reset_tokens SET used = 1 WHERE user_id = ? AND used = 0`,
+        args: [verified.userId],
+      },
+    ],
+    'write'
+  );
+
+  return {
+    id: verified.userId,
+    email: verified.email,
+  };
+}
+
+export async function getUserTicketsByEmail(rawEmail) {
+  await ensureSchema();
+  const db = getDb();
+  const email = normalizeEmail(rawEmail);
+  const today = getTodayIsoDate();
+
+  const res = await db.execute({
+    sql: `
+      SELECT
+        a.id,
+        a.event_id,
+        a.nombre,
+        a.apellidos,
+        a.email,
+        a.tipo_entrada,
+        a.codigo_unico,
+        a.ha_entrado,
+        a.hora_entrada,
+        e.slug AS event_slug,
+        e.titulo AS event_titulo,
+        e.fecha AS event_fecha,
+        e.event_date AS event_date,
+        e.ubicacion AS event_ubicacion
+      FROM attendees a
+      INNER JOIN events e ON e.id = a.event_id
+      WHERE LOWER(TRIM(a.email)) = ?
+      ORDER BY a.id ASC
+    `,
+    args: [email],
+  });
+
+  const upcoming = [];
+  const expired = [];
+  let enteredCount = 0;
+
+  for (const row of res.rows) {
+    const haEntrado = normalizeHaEntrado(row.ha_entrado);
+    if (haEntrado === 'SÍ') enteredCount++;
+
+    const resolvedDate = resolveEventIsoDate(row.event_date, row.event_fecha);
+    const isExpired = Boolean(resolvedDate && resolvedDate < today);
+    const isToday = Boolean(resolvedDate && resolvedDate === today);
+
+    const ticket = {
+      id: Number(row.id),
+      event_id: Number(row.event_id),
+      nombre: String(row.nombre ?? ''),
+      apellidos: String(row.apellidos ?? ''),
+      email: String(row.email ?? ''),
+      tipo_entrada: String(row.tipo_entrada ?? '') || 'Familia',
+      codigo_unico: String(row.codigo_unico ?? ''),
+      ha_entrado: haEntrado,
+      hora_entrada: String(row.hora_entrada ?? ''),
+      is_expired: isExpired,
+      is_today: isToday,
+      event: {
+        id: Number(row.event_id),
+        slug: String(row.event_slug ?? ''),
+        titulo: String(row.event_titulo ?? ''),
+        fecha: String(row.event_fecha ?? ''),
+        event_date: String(row.event_date ?? ''),
+        resolved_date: resolvedDate,
+        ubicacion: String(row.event_ubicacion ?? ''),
+      },
+    };
+
+    if (isExpired) {
+      expired.push(ticket);
+    } else {
+      upcoming.push(ticket);
+    }
+  }
+
+  // Próximas ordenadas por fecha ascendente (las más cercanas primero; sin fecha al final)
+  upcoming.sort((a, b) => {
+    const da = a.event.resolved_date || '9999-12-31';
+    const dbDate = b.event.resolved_date || '9999-12-31';
+    if (da !== dbDate) return da.localeCompare(dbDate);
+    return a.id - b.id;
+  });
+
+  // Caducadas ordenadas por fecha descendente (las más recientes primero)
+  expired.sort((a, b) => {
+    const da = a.event.resolved_date || '0000-01-01';
+    const dbDate = b.event.resolved_date || '0000-01-01';
+    if (da !== dbDate) return dbDate.localeCompare(da);
+    return b.id - a.id;
+  });
+
+  return {
+    email,
+    today,
+    upcoming,
+    expired,
+    counts: {
+      total: upcoming.length + expired.length,
+      upcoming: upcoming.length,
+      expired: expired.length,
+      entered: enteredCount,
+    },
+  };
+}
+
+export async function getUserSingleTicket(rawEmail, attendeeId) {
+  await ensureSchema();
+  const db = getDb();
+  const email = normalizeEmail(rawEmail);
+  const aid = Number(attendeeId);
+  if (!Number.isInteger(aid)) return null;
+
+  const res = await db.execute({
+    sql: `
+      SELECT
+        a.id,
+        a.event_id,
+        a.nombre,
+        a.apellidos,
+        a.email,
+        a.tipo_entrada,
+        a.codigo_unico,
+        a.ha_entrado,
+        a.hora_entrada,
+        e.slug AS event_slug,
+        e.titulo AS event_titulo,
+        e.fecha AS event_fecha,
+        e.event_date AS event_date,
+        e.ubicacion AS event_ubicacion
+      FROM attendees a
+      INNER JOIN events e ON e.id = a.event_id
+      WHERE a.id = ? AND LOWER(TRIM(a.email)) = ?
+      LIMIT 1
+    `,
+    args: [aid, email],
+  });
+
+  const row = res.rows[0];
+  if (!row) return null;
+
+  return {
+    id: Number(row.id),
+    nombre: String(row.nombre ?? ''),
+    apellidos: String(row.apellidos ?? ''),
+    email: String(row.email ?? ''),
+    tipo_entrada: String(row.tipo_entrada ?? '') || 'Familia',
+    codigo_unico: String(row.codigo_unico ?? ''),
+    ha_entrado: normalizeHaEntrado(row.ha_entrado),
+    hora_entrada: String(row.hora_entrada ?? ''),
+    event: {
+      slug: String(row.event_slug ?? ''),
+      titulo: String(row.event_titulo ?? ''),
+      fecha: String(row.event_fecha ?? ''),
+      event_date: String(row.event_date ?? ''),
+      ubicacion: String(row.event_ubicacion ?? ''),
+    },
+  };
 }

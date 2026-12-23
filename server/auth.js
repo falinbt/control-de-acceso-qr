@@ -23,17 +23,47 @@ export function verifyPassword(candidate) {
   return crypto.timingSafeEqual(expected, provided);
 }
 
+/** Hash seguro con scrypt y salt aleatoria para contraseñas de usuarios asistentes */
+export function hashUserPassword(plainPassword) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(String(plainPassword), salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+export function verifyUserPassword(plainPassword, storedHash) {
+  if (!storedHash || typeof storedHash !== 'string') return false;
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, keyHex] = parts;
+  if (!salt || !keyHex) return false;
+
+  const expectedBuf = Buffer.from(keyHex, 'hex');
+  const derivedBuf = crypto.scryptSync(String(plainPassword ?? ''), salt, 64);
+  if (expectedBuf.length !== derivedBuf.length) return false;
+  return crypto.timingSafeEqual(expectedBuf, derivedBuf);
+}
+
 /**
  * Crea un token firmado sin estado compatible con entornos serverless.
  * - Admin: { role: 'admin' }
  * - Solo un evento: { role: 'event', eventId: number, eventSlug: string }
+ * - Usuario asistente: { role: 'user', userId: number, userEmail: string }
  */
 export function createSessionToken(claims = { role: 'admin' }) {
+  const role =
+    claims.role === 'event'
+      ? 'event'
+      : claims.role === 'user'
+        ? 'user'
+        : 'admin';
+
   const payloadObj = {
     v: 2,
-    role: claims.role === 'event' ? 'event' : 'admin',
-    eventId: claims.role === 'event' ? Number(claims.eventId) : null,
-    eventSlug: claims.role === 'event' ? String(claims.eventSlug || '') : null,
+    role,
+    eventId: role === 'event' ? Number(claims.eventId) : null,
+    eventSlug: role === 'event' ? String(claims.eventSlug || '') : null,
+    userId: role === 'user' ? Number(claims.userId) : null,
+    userEmail: role === 'user' ? String(claims.userEmail || '').toLowerCase() : null,
     exp: Date.now() + SESSION_TTL_MS,
   };
 
@@ -68,13 +98,30 @@ export function verifySessionToken(token) {
     if (!Number.isFinite(parsed.exp) || Date.now() > parsed.exp) return null;
 
     if (parsed.role === 'admin') {
-      return { role: 'admin', eventId: null, eventSlug: null };
+      return {
+        role: 'admin',
+        eventId: null,
+        eventSlug: null,
+        userId: null,
+        userEmail: null,
+      };
     }
     if (parsed.role === 'event' && Number.isInteger(parsed.eventId) && parsed.eventSlug) {
       return {
         role: 'event',
         eventId: parsed.eventId,
         eventSlug: String(parsed.eventSlug),
+        userId: null,
+        userEmail: null,
+      };
+    }
+    if (parsed.role === 'user' && Number.isInteger(parsed.userId) && parsed.userEmail) {
+      return {
+        role: 'user',
+        eventId: null,
+        eventSlug: null,
+        userId: parsed.userId,
+        userEmail: String(parsed.userEmail).toLowerCase(),
       };
     }
     return null;
@@ -159,7 +206,7 @@ export function requireAuth(req, res, next) {
     return;
   }
   res.status(401).json({
-    error: 'Acceso restringido. Introduce la contraseña para continuar.',
+    error: 'Acceso restringido. Inicia sesión para continuar.',
     code: 'UNAUTHORIZED',
   });
 }
@@ -170,7 +217,18 @@ export function requireAdmin(req, res, next) {
     return;
   }
   res.status(403).json({
-    error: 'Solo el administrador puede acceder a todos los eventos.',
+    error: 'Solo el administrador puede realizar esta acción.',
+    code: 'FORBIDDEN',
+  });
+}
+
+export function requireUser(req, res, next) {
+  if (req.session?.role === 'user' && req.session.userEmail) {
+    next();
+    return;
+  }
+  res.status(403).json({
+    error: 'Inicia sesión con tu correo de asistente para ver tus entradas.',
     code: 'FORBIDDEN',
   });
 }

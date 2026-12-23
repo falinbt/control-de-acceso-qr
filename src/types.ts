@@ -4,12 +4,13 @@ export interface Stats {
   pending: number;
 }
 
-export type AuthRole = 'admin' | 'event' | null;
+export type AuthRole = 'admin' | 'event' | 'user' | null;
 
 export interface AuthState {
   authenticated: boolean;
   role: AuthRole;
   allowedSlug: string | null;
+  userEmail: string | null;
 }
 
 export interface EventItem {
@@ -17,6 +18,8 @@ export interface EventItem {
   slug: string;
   titulo: string;
   fecha: string;
+  event_date: string;
+  resolved_date: string;
   ubicacion: string;
   created_at: string;
   has_password?: boolean;
@@ -60,7 +63,44 @@ export interface ScanResponse {
 export interface EventSettings {
   titulo: string;
   fecha: string;
+  event_date: string;
   ubicacion: string;
+}
+
+export interface UserTicket {
+  id: number;
+  event_id: number;
+  nombre: string;
+  apellidos: string;
+  email: string;
+  tipo_entrada: string;
+  codigo_unico: string;
+  ha_entrado: 'SÍ' | 'NO';
+  hora_entrada: string;
+  is_expired: boolean;
+  is_today: boolean;
+  event: {
+    id: number;
+    slug: string;
+    titulo: string;
+    fecha: string;
+    event_date: string;
+    resolved_date: string;
+    ubicacion: string;
+  };
+}
+
+export interface UserTicketsResponse {
+  email: string;
+  today: string;
+  upcoming: UserTicket[];
+  expired: UserTicket[];
+  counts: {
+    total: number;
+    upcoming: number;
+    expired: number;
+    entered: number;
+  };
 }
 
 export type TabId = 'gestion' | 'imprimir' | 'escaner';

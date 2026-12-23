@@ -88,6 +88,7 @@ export const ImprimirTab: React.FC<ImprimirTabProps> = ({
       onEventSettingsChange({
         titulo: res.event.titulo,
         fecha: res.event.fecha,
+        event_date: res.event.event_date,
         ubicacion: res.event.ubicacion,
       });
       setSavedNotice(true);
@@ -207,7 +208,7 @@ export const ImprimirTab: React.FC<ImprimirTabProps> = ({
             </button>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
             <div>
               <label className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-slate-600">
                 <Ticket className="h-3.5 w-3.5 text-indigo-500" />
@@ -225,7 +226,20 @@ export const ImprimirTab: React.FC<ImprimirTabProps> = ({
             <div>
               <label className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-slate-600">
                 <Calendar className="h-3.5 w-3.5 text-indigo-500" />
-                Fecha y Hora
+                Fecha (calendario)
+              </label>
+              <input
+                type="date"
+                value={form.event_date}
+                onChange={(e) => handleFieldChange('event_date', e.target.value)}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-slate-600">
+                <Calendar className="h-3.5 w-3.5 text-indigo-500" />
+                Texto Fecha y Hora
               </label>
               <input
                 type="text"

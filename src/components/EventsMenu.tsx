@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   QrCode,
   PlusCircle,
@@ -19,9 +19,17 @@ import {
   EyeOff,
   Wand2,
   Copy,
+  Mail,
+  Send,
+  CheckCircle2,
 } from 'lucide-react';
 import type { EventItem } from '../types';
-import { createEvent, deleteEvent } from '../api';
+import {
+  adminSendPasswordReset,
+  createEvent,
+  deleteEvent,
+  fetchSmtpStatus,
+} from '../api';
 
 interface EventsMenuProps {
   events: EventItem[];
@@ -40,6 +48,7 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
 }) => {
   const [showCreateForm, setShowCreateForm] = useState(events.length === 0);
   const [titulo, setTitulo] = useState('');
+  const [eventDate, setEventDate] = useState('');
   const [fecha, setFecha] = useState('');
   const [ubicacion, setUbicacion] = useState('');
   const [accessPassword, setAccessPassword] = useState('');
@@ -51,6 +60,26 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
   const [copiedPassId, setCopiedPassId] = useState<number | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<EventItem | null>(null);
   const [deleting, setDeleting] = useState(false);
+
+  // Estado del bloque de restablecimiento de contraseña de usuarios
+  const [smtpStatus, setSmtpStatus] = useState<{
+    configured: boolean;
+    sender: string;
+  } | null>(null);
+  const [resetEmail, setResetEmail] = useState('');
+  const [sendingReset, setSendingReset] = useState(false);
+  const [resetResult, setResetResult] = useState<{
+    type: 'success' | 'warn' | 'error';
+    message: string;
+    resetUrl?: string;
+  } | null>(null);
+  const [copiedResetLink, setCopiedResetLink] = useState(false);
+
+  useEffect(() => {
+    fetchSmtpStatus()
+      .then((res) => setSmtpStatus(res))
+      .catch(() => {});
+  }, []);
 
   function generateRandomEventPassword() {
     const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
@@ -74,11 +103,13 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
     try {
       const res = await createEvent({
         titulo: titulo.trim(),
+        event_date: eventDate.trim(),
         fecha: fecha.trim(),
         ubicacion: ubicacion.trim(),
         access_password: accessPassword.trim(),
       });
       setTitulo('');
+      setEventDate('');
       setFecha('');
       setUbicacion('');
       setAccessPassword('');
@@ -118,6 +149,34 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
     navigator.clipboard?.writeText(pass).catch(() => {});
     setCopiedPassId(id);
     setTimeout(() => setCopiedPassId(null), 1800);
+  }
+
+  async function handleSendPasswordReset(e: React.FormEvent) {
+    e.preventDefault();
+    const targetEmail = resetEmail.trim();
+    if (!targetEmail) return;
+
+    setSendingReset(true);
+    setResetResult(null);
+    try {
+      const res = await adminSendPasswordReset(targetEmail);
+      setResetResult({
+        type: res.sent ? 'success' : 'warn',
+        message: res.message,
+        resetUrl: res.resetUrl,
+      });
+      setResetEmail('');
+    } catch (err) {
+      setResetResult({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'No se pudo procesar el restablecimiento de contraseña.',
+      });
+    } finally {
+      setSendingReset(false);
+    }
   }
 
   return (
@@ -192,7 +251,7 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
             </p>
 
             <form onSubmit={handleCreate} className="mt-4 space-y-4">
-              <div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
+              <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-4">
                 <div>
                   <label
                     htmlFor="new-event-titulo"
@@ -214,11 +273,28 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
 
                 <div>
                   <label
+                    htmlFor="new-event-date"
+                    className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-slate-600"
+                  >
+                    <Calendar className="h-3.5 w-3.5 text-indigo-500" />
+                    Fecha (calendario)
+                  </label>
+                  <input
+                    id="new-event-date"
+                    type="date"
+                    value={eventDate}
+                    onChange={(e) => setEventDate(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
                     htmlFor="new-event-fecha"
                     className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-slate-600"
                   >
                     <Calendar className="h-3.5 w-3.5 text-indigo-500" />
-                    Fecha y Hora (opcional)
+                    Texto de Fecha y Hora (opcional)
                   </label>
                   <input
                     id="new-event-fecha"
@@ -491,6 +567,113 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                   </article>
                 );
               })}
+            </div>
+          )}
+        </section>
+
+        {/* Bloque de administrador: Restablecer contraseña de un usuario asistente */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h3 className="flex items-center gap-2 text-lg font-bold text-slate-900">
+                <Mail className="h-5 w-5 text-indigo-600" />
+                Restablecer contraseña de un usuario
+              </h3>
+              <p className="mt-1 text-sm text-slate-600">
+                Si un asistente olvidó la contraseña de su cuenta, introduce su correo electrónico y
+                le enviaremos un enlace seguro (válido 1 hora) para crear una nueva.
+              </p>
+            </div>
+
+            {smtpStatus && (
+              <span
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold ${
+                  smtpStatus.configured
+                    ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
+                    : 'bg-amber-50 text-amber-800 ring-1 ring-amber-200'
+                }`}
+              >
+                <Mail className="h-3.5 w-3.5" />
+                {smtpStatus.configured
+                  ? `Gmail activo (${smtpStatus.sender})`
+                  : 'Gmail SMTP pendiente de configurar'}
+              </span>
+            )}
+          </div>
+
+          <form
+            onSubmit={handleSendPasswordReset}
+            className="mt-4 flex flex-col gap-2.5 sm:flex-row"
+          >
+            <input
+              type="email"
+              required
+              value={resetEmail}
+              onChange={(e) => setResetEmail(e.target.value)}
+              placeholder="Correo electrónico del usuario (ej. familia@correo.com)"
+              className="flex-1 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={sendingReset || !resetEmail.trim()}
+              className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 py-3 text-sm font-extrabold text-white transition hover:bg-slate-800 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-slate-300"
+            >
+              <Send className="h-4 w-4" />
+              {sendingReset ? 'Enviando...' : 'Enviar correo de restablecimiento'}
+            </button>
+          </form>
+
+          {resetResult && (
+            <div
+              className={`mt-4 space-y-2.5 rounded-xl border px-4 py-3 text-sm font-medium ${
+                resetResult.type === 'success'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                  : resetResult.type === 'warn'
+                    ? 'border-amber-200 bg-amber-50 text-amber-900'
+                    : 'border-rose-200 bg-rose-50 text-rose-900'
+              }`}
+            >
+              <div className="flex items-start gap-2">
+                {resetResult.type === 'success' ? (
+                  <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
+                ) : (
+                  <AlertTriangle
+                    className={`mt-0.5 h-5 w-5 shrink-0 ${
+                      resetResult.type === 'warn' ? 'text-amber-600' : 'text-rose-600'
+                    }`}
+                  />
+                )}
+                <span>{resetResult.message}</span>
+              </div>
+
+              {resetResult.resetUrl && (
+                <div className="flex flex-col gap-2 rounded-lg border border-amber-200 bg-white p-2.5 sm:flex-row sm:items-center sm:justify-between">
+                  <code className="truncate font-mono text-xs text-slate-700">
+                    {resetResult.resetUrl}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(resetResult.resetUrl!).catch(() => {});
+                      setCopiedResetLink(true);
+                      setTimeout(() => setCopiedResetLink(false), 1800);
+                    }}
+                    className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-700"
+                  >
+                    {copiedResetLink ? (
+                      <>
+                        <Check className="h-3.5 w-3.5" />
+                        Enlace copiado
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        Copiar enlace
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </section>

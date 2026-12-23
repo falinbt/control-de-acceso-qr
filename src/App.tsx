@@ -37,6 +37,8 @@ import { ImprimirTab } from './components/ImprimirTab';
 import { EscanerTab } from './components/EscanerTab';
 import { LoginScreen } from './components/LoginScreen';
 import { EventsMenu } from './components/EventsMenu';
+import { UserPortal } from './components/UserPortal';
+import { ResetPasswordScreen } from './components/ResetPasswordScreen';
 
 function getEventSlugFromPath(pathname: string): string | null {
   const match = pathname.match(/^\/evento\/([^/]+)\/?$/);
@@ -48,11 +50,23 @@ function getEventSlugFromPath(pathname: string): string | null {
   }
 }
 
+function getResetTokenFromLocation(): string | null {
+  if (!window.location.pathname.startsWith('/restablecer')) return null;
+  const params = new URLSearchParams(window.location.search);
+  return params.get('token') || '';
+}
+
 export function App() {
   const [authChecked, setAuthChecked] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [authRole, setAuthRole] = useState<AuthRole>(null);
   const [allowedSlug, setAllowedSlug] = useState<string | null>(null);
+  const [userEmail, setUserEmail] = useState<string | null>(null);
+
+  // Ruta especial /restablecer?token=...
+  const [resetToken, setResetToken] = useState<string | null>(() =>
+    getResetTokenFromLocation()
+  );
 
   // Navegación por URL: null = Menú de eventos (/), string = Web del evento (/evento/<slug>)
   const [selectedSlug, setSelectedSlug] = useState<string | null>(() =>
@@ -77,12 +91,14 @@ export function App() {
   const [eventSettings, setEventSettings] = useState<EventSettings>({
     titulo: '',
     fecha: '',
+    event_date: '',
     ubicacion: '',
   });
 
   // Sincronizar con botones Atrás/Adelante del navegador
   useEffect(() => {
     function handlePopState() {
+      setResetToken(getResetTokenFromLocation());
       setSelectedSlug(getEventSlugFromPath(window.location.pathname));
       setShowSwitchModal(false);
     }
@@ -90,10 +106,11 @@ export function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  const navigateToEventsMenu = useCallback(() => {
-    if (window.location.pathname !== '/') {
+  const navigateHome = useCallback(() => {
+    if (window.location.pathname !== '/' || window.location.search) {
       window.history.pushState(null, '', '/');
     }
+    setResetToken(null);
     setSelectedSlug(null);
     setCurrentEvent(null);
     setEventNotFound(false);
@@ -111,6 +128,7 @@ export function App() {
     if (window.location.pathname !== targetPath) {
       window.history.pushState(null, '', targetPath);
     }
+    setResetToken(null);
     setSelectedSlug(slug);
     setEventNotFound(false);
     setSearch('');
@@ -125,11 +143,13 @@ export function App() {
         setAuthenticated(Boolean(res.authenticated));
         setAuthRole(res.role ?? null);
         setAllowedSlug(res.allowedSlug ?? null);
+        setUserEmail(res.userEmail ?? null);
       })
       .catch(() => {
         setAuthenticated(false);
         setAuthRole(null);
         setAllowedSlug(null);
+        setUserEmail(null);
       })
       .finally(() => setAuthChecked(true));
   }, []);
@@ -141,6 +161,14 @@ export function App() {
       navigateToEvent(allowedSlug);
     }
   }, [authenticated, authRole, allowedSlug, selectedSlug, navigateToEvent]);
+
+  // Si inició sesión como usuario asistente en una URL /evento/..., llevarlo a su portal en /
+  useEffect(() => {
+    if (!authenticated || authRole !== 'user') return;
+    if (selectedSlug) {
+      navigateHome();
+    }
+  }, [authenticated, authRole, selectedSlug, navigateHome]);
 
   // Cargar lista de eventos para el menú de bienvenida (solo admin)
   const loadEventsList = useCallback(async () => {
@@ -154,6 +182,7 @@ export function App() {
         setAuthenticated(false);
         setAuthRole(null);
         setAllowedSlug(null);
+        setUserEmail(null);
       }
     } finally {
       setLoadingEvents(false);
@@ -161,14 +190,20 @@ export function App() {
   }, [authenticated, authRole]);
 
   useEffect(() => {
-    if (authenticated && authRole === 'admin' && !selectedSlug) {
+    if (authenticated && authRole === 'admin' && !selectedSlug && resetToken === null) {
       void loadEventsList();
     }
-  }, [authenticated, authRole, selectedSlug, loadEventsList]);
+  }, [authenticated, authRole, selectedSlug, resetToken, loadEventsList]);
 
-  // Cargar detalle del evento activo cuando selectedSlug cambia
+  // Cargar detalle del evento activo cuando selectedSlug cambia (admin o event)
   useEffect(() => {
-    if (!authenticated || !selectedSlug) return;
+    if (
+      !authenticated ||
+      (authRole !== 'admin' && authRole !== 'event') ||
+      !selectedSlug
+    ) {
+      return;
+    }
     let cancelled = false;
     setLoadingCurrentEvent(true);
     setEventNotFound(false);
@@ -181,6 +216,7 @@ export function App() {
         setEventSettings({
           titulo: res.event.titulo,
           fecha: res.event.fecha,
+          event_date: res.event.event_date || '',
           ubicacion: res.event.ubicacion,
         });
         document.title = `${res.event.titulo} · Control de Acceso QR`;
@@ -191,6 +227,7 @@ export function App() {
           setAuthenticated(false);
           setAuthRole(null);
           setAllowedSlug(null);
+          setUserEmail(null);
         } else if (err instanceof ForbiddenError && allowedSlug) {
           navigateToEvent(allowedSlug);
         } else if (err instanceof NotFoundError) {
@@ -205,10 +242,17 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [authenticated, selectedSlug]);
+  }, [authenticated, authRole, selectedSlug, allowedSlug, navigateToEvent]);
 
   const loadFilteredAttendees = useCallback(async () => {
-    if (!authenticated || !selectedSlug || eventNotFound) return;
+    if (
+      !authenticated ||
+      (authRole !== 'admin' && authRole !== 'event') ||
+      !selectedSlug ||
+      eventNotFound
+    ) {
+      return;
+    }
     setLoadingAttendees(true);
     try {
       const data = await fetchAttendees(selectedSlug, search, statusFilter);
@@ -217,14 +261,22 @@ export function App() {
     } catch (err) {
       if (err instanceof UnauthorizedError) {
         setAuthenticated(false);
+        setAuthRole(null);
       }
     } finally {
       setLoadingAttendees(false);
     }
-  }, [authenticated, selectedSlug, eventNotFound, search, statusFilter]);
+  }, [authenticated, authRole, selectedSlug, eventNotFound, search, statusFilter]);
 
   const loadAllForPrint = useCallback(async () => {
-    if (!authenticated || !selectedSlug || eventNotFound) return;
+    if (
+      !authenticated ||
+      (authRole !== 'admin' && authRole !== 'event') ||
+      !selectedSlug ||
+      eventNotFound
+    ) {
+      return;
+    }
     try {
       const data = await fetchAttendees(selectedSlug, '', 'all');
       setAllAttendees(data.attendees);
@@ -232,39 +284,74 @@ export function App() {
     } catch (err) {
       if (err instanceof UnauthorizedError) {
         setAuthenticated(false);
+        setAuthRole(null);
       }
     }
-  }, [authenticated, selectedSlug, eventNotFound]);
+  }, [authenticated, authRole, selectedSlug, eventNotFound]);
 
   const refreshEverything = useCallback(async () => {
     await Promise.all([loadFilteredAttendees(), loadAllForPrint()]);
   }, [loadFilteredAttendees, loadAllForPrint]);
 
   useEffect(() => {
-    if (!authenticated || !selectedSlug || eventNotFound) return;
+    if (
+      !authenticated ||
+      (authRole !== 'admin' && authRole !== 'event') ||
+      !selectedSlug ||
+      eventNotFound
+    ) {
+      return;
+    }
     void loadFilteredAttendees();
-  }, [authenticated, selectedSlug, eventNotFound, loadFilteredAttendees]);
+  }, [authenticated, authRole, selectedSlug, eventNotFound, loadFilteredAttendees]);
 
   useEffect(() => {
-    if (!authenticated || !selectedSlug || eventNotFound) return;
+    if (
+      !authenticated ||
+      (authRole !== 'admin' && authRole !== 'event') ||
+      !selectedSlug ||
+      eventNotFound
+    ) {
+      return;
+    }
     void loadAllForPrint();
-  }, [authenticated, selectedSlug, eventNotFound, loadAllForPrint]);
+  }, [authenticated, authRole, selectedSlug, eventNotFound, loadAllForPrint]);
 
   useEffect(() => {
-    if (!authenticated || !selectedSlug || eventNotFound) return;
+    if (
+      !authenticated ||
+      (authRole !== 'admin' && authRole !== 'event') ||
+      !selectedSlug ||
+      eventNotFound
+    ) {
+      return;
+    }
     if (activeTab === 'gestion') {
       void loadFilteredAttendees();
     } else if (activeTab === 'imprimir') {
       void loadAllForPrint();
     }
-  }, [authenticated, selectedSlug, eventNotFound, activeTab, loadFilteredAttendees, loadAllForPrint]);
+  }, [
+    authenticated,
+    authRole,
+    selectedSlug,
+    eventNotFound,
+    activeTab,
+    loadFilteredAttendees,
+    loadAllForPrint,
+  ]);
 
   function handleAuthenticated(auth: AuthState) {
     setAuthenticated(true);
     setAuthRole(auth.role);
     setAllowedSlug(auth.allowedSlug);
+    setUserEmail(auth.userEmail);
+    setResetToken(null);
+
     if (auth.role === 'event' && auth.allowedSlug) {
       navigateToEvent(auth.allowedSlug);
+    } else if (auth.role === 'user') {
+      navigateHome();
     }
   }
 
@@ -273,6 +360,7 @@ export function App() {
     setAuthenticated(false);
     setAuthRole(null);
     setAllowedSlug(null);
+    setUserEmail(null);
     setShowSwitchModal(false);
     setAttendees([]);
     setAllAttendees([]);
@@ -289,6 +377,20 @@ export function App() {
     setTimeout(() => setCopiedEventUrl(false), 1800);
   }
 
+  // Ruta pública de restablecimiento de contraseña (/restablecer?token=...)
+  if (resetToken !== null) {
+    return (
+      <ResetPasswordScreen
+        token={resetToken}
+        onSuccessAuthenticated={(auth) => {
+          navigateHome();
+          handleAuthenticated(auth);
+        }}
+        onGoHome={navigateHome}
+      />
+    );
+  }
+
   if (!authChecked) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 text-slate-500">
@@ -301,10 +403,30 @@ export function App() {
   }
 
   if (!authenticated) {
-    return <LoginScreen onAuthenticated={handleAuthenticated} />;
+    return (
+      <LoginScreen
+        defaultMode={selectedSlug ? 'organizer' : 'attendee'}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
   }
 
-  // Vista 1: Menú de bienvenida con todos los eventos disponibles (solo admin)
+  // Portal de Asistentes ("Mis Entradas": Próximas y Caducadas)
+  if (authRole === 'user' && userEmail) {
+    return (
+      <UserPortal
+        userEmail={userEmail}
+        onLogout={handleLogout}
+        onUnauthorized={() => {
+          setAuthenticated(false);
+          setAuthRole(null);
+          setUserEmail(null);
+        }}
+      />
+    );
+  }
+
+  // Menú de bienvenida de Eventos (solo admin)
   if (!selectedSlug) {
     if (authRole === 'event' && allowedSlug) {
       return (
@@ -327,7 +449,7 @@ export function App() {
     );
   }
 
-  // Evento no encontrado (URL inexistente o borrada)
+  // Evento no encontrado
   if (eventNotFound) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 p-4">
@@ -343,7 +465,7 @@ export function App() {
           </p>
           <button
             type="button"
-            onClick={navigateToEventsMenu}
+            onClick={navigateHome}
             className="mt-5 inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-extrabold text-white hover:bg-indigo-700"
           >
             <ArrowLeftRight className="h-4 w-4" />
@@ -582,7 +704,7 @@ export function App() {
               </button>
               <button
                 type="button"
-                onClick={navigateToEventsMenu}
+                onClick={navigateHome}
                 className="inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-indigo-700"
               >
                 <ArrowLeftRight className="h-4 w-4" />
