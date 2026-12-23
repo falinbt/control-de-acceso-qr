@@ -320,7 +320,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
             </div>
           </div>
 
-          <BrandLogo src={ticketLogo} size="sm" className="border-white/20" />
+          <BrandLogo src={ticketLogo} size="sm" surface="brand" />
         </div>
 
         {/* Estado semántico de acceso */}
@@ -692,7 +692,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
             <BrandLogo
               src={zoomTicket.event.logo_url || logoUrl || DEFAULT_LOGO_URL}
               size="sm"
-              className="border-[#DCE4F2]"
+              surface="light"
             />
             <button
               type="button"
