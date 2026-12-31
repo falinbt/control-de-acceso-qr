@@ -3161,7 +3161,7 @@ export async function syncOfflineOperations(event, operations = []) {
   };
 }
 
-export async function toggleAttendeeStatus(eventId, id) {
+export async function toggleAttendeeStatus(eventId, id, forceStatus = null) {
   await ensureSchema();
   const db = getDb();
   const eid = Number(eventId);
@@ -3181,11 +3181,16 @@ export async function toggleAttendeeStatus(eventId, id) {
   }
 
   const existing = mapAttendeeRow(existingRes.rows[0]);
+  const normalizedForce =
+    forceStatus === 'NO' || forceStatus === 'SÍ' ? forceStatus : null;
   const currentlyEntered = existing.ha_entrado === 'SÍ';
-  const nextStatus = currentlyEntered ? 'NO' : 'SÍ';
+  const nextStatus = normalizedForce || (currentlyEntered ? 'NO' : 'SÍ');
+  const markAsEntered = nextStatus === 'SÍ';
   const nowTs = Date.now();
-  const nextHora = currentlyEntered ? '' : getCurrentTimeHHMMSS(new Date(nowTs));
-  const nextTs = currentlyEntered ? null : nowTs;
+  const nextHora = markAsEntered
+    ? existing.hora_entrada || getCurrentTimeHHMMSS(new Date(nowTs))
+    : '';
+  const nextTs = markAsEntered ? existing.entered_at_ts || nowTs : null;
 
   await db.execute({
     sql: `UPDATE attendees

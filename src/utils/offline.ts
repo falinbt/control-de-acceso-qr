@@ -198,6 +198,43 @@ export async function removeSyncedOfflineOps(clientOpIds: string[]): Promise<voi
   db.close();
 }
 
+export async function undoOfflineAttendeeEntry(
+  slug: string,
+  bundle: OfflineBundle,
+  codigoUnico: string
+): Promise<{ updatedBundle: OfflineBundle; removedOpsCount: number }> {
+  const norm = String(codigoUnico || '').trim().toUpperCase();
+  const nextAttendees = bundle.attendees.map((a) =>
+    a.codigo_unico.toUpperCase() === norm
+      ? {
+          ...a,
+          ha_entrado: 'NO' as const,
+          hora_entrada: '',
+          entered_at_ts: null,
+          last_scan_ts: null,
+        }
+      : a
+  );
+  const nextStats = computeStatsFromList(nextAttendees);
+  const updatedBundle: OfflineBundle = {
+    ...bundle,
+    attendees: nextAttendees,
+    stats: nextStats,
+  };
+
+  await saveEncryptedSnapshot(slug, updatedBundle);
+
+  const pendingOps = await getPendingOfflineOps(slug);
+  const matchingIds = pendingOps
+    .filter((op) => op.op_type === 'ENTRY' && op.codigo_unico.toUpperCase() === norm)
+    .map((op) => op.client_op_id);
+  if (matchingIds.length > 0) {
+    await removeSyncedOfflineOps(matchingIds);
+  }
+
+  return { updatedBundle, removedOpsCount: matchingIds.length };
+}
+
 export async function clearAllOfflineCache(): Promise<void> {
   try {
     const db = await openOfflineDb();

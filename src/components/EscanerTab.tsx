@@ -26,6 +26,7 @@ import {
   Tag,
   Barcode,
   QrCode,
+  RotateCcw,
 } from 'lucide-react';
 import type {
   Attendee,
@@ -41,6 +42,7 @@ import {
   fetchOfflineBundle,
   scanCode,
   syncOfflineScans,
+  undoAttendeeCheckIn,
 } from '../api';
 import {
   unlockAudio,
@@ -58,6 +60,7 @@ import {
   removeSyncedOfflineOps,
   saveEncryptedSnapshot,
   searchOfflineBundle,
+  undoOfflineAttendeeEntry,
   validateScanOffline,
 } from '../utils/offline';
 import { BrandLogo } from './BrandLogo';
@@ -77,6 +80,7 @@ interface ScanHistoryItem {
   id: string;
   timestamp: string;
   result: ScanResponse;
+  undone?: boolean;
 }
 
 const BURST_COOLDOWN_MS = 1200;
@@ -172,6 +176,11 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
   const [cooldownRemaining, setCooldownRemaining] = useState(0);
   const [activeCooldownMs, setActiveCooldownMs] = useState(BURST_COOLDOWN_MS);
   const [history, setHistory] = useState<ScanHistoryItem[]>([]);
+  const [undoingCode, setUndoingCode] = useState<string | null>(null);
+  const [undoNotice, setUndoNotice] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
 
   useEffect(() => {
     soundEnabledRef.current = soundEnabled;
@@ -737,6 +746,112 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
     await startCamera(undefined, nextFacing);
   }
 
+  async function handleUndoCheckIn(attendee: Attendee) {
+    const codeKey = attendee.codigo_unico.toUpperCase();
+    setUndoingCode(codeKey);
+    setUndoNotice(null);
+    try {
+      let nextStats: Stats | null = null;
+      let usedOffline = false;
+
+      if (navigator.onLine) {
+        try {
+          const res = await undoAttendeeCheckIn(eventSlug, attendee.id);
+          nextStats = res.stats;
+          if (offlineBundleRef.current) {
+            const { updatedBundle } = await undoOfflineAttendeeEntry(
+              eventSlug,
+              offlineBundleRef.current,
+              attendee.codigo_unico
+            );
+            setOfflineBundle(updatedBundle);
+            const ops = await getPendingOfflineOps(eventSlug);
+            setPendingCount(ops.length);
+          }
+        } catch (err) {
+          if (offlineBundleRef.current) {
+            const { updatedBundle } = await undoOfflineAttendeeEntry(
+              eventSlug,
+              offlineBundleRef.current,
+              attendee.codigo_unico
+            );
+            setOfflineBundle(updatedBundle);
+            nextStats = updatedBundle.stats;
+            const ops = await getPendingOfflineOps(eventSlug);
+            setPendingCount(ops.length);
+            usedOffline = true;
+          } else {
+            throw err;
+          }
+        }
+      } else if (offlineBundleRef.current) {
+        const { updatedBundle } = await undoOfflineAttendeeEntry(
+          eventSlug,
+          offlineBundleRef.current,
+          attendee.codigo_unico
+        );
+        setOfflineBundle(updatedBundle);
+        nextStats = updatedBundle.stats;
+        const ops = await getPendingOfflineOps(eventSlug);
+        setPendingCount(ops.length);
+        usedOffline = true;
+      } else {
+        throw new Error('Sin conexión y sin caché offline descargada para deshacer este acceso.');
+      }
+
+      if (nextStats) {
+        onScanCompleted(nextStats);
+      }
+
+      // Actualizar historial instantáneo y búsqueda manual
+      setHistory((prev) =>
+        prev.map((item) =>
+          item.result.status === 'ALLOWED' &&
+          item.result.attendee?.codigo_unico.toUpperCase() === codeKey
+            ? { ...item, undone: true }
+            : item
+        )
+      );
+      setBackupResults((prev) =>
+        prev.map((a) =>
+          a.codigo_unico.toUpperCase() === codeKey
+            ? { ...a, ha_entrado: 'NO', hora_entrada: '', entered_at_ts: null, last_scan_ts: null }
+            : a
+        )
+      );
+      setLastResult((prev) => {
+        if (
+          prev &&
+          prev.status === 'ALLOWED' &&
+          prev.attendee?.codigo_unico.toUpperCase() === codeKey
+        ) {
+          holdUntilDismissRef.current = false;
+          setHoldingResult(false);
+          return null;
+        }
+        return prev;
+      });
+
+      const fullName = `${attendee.nombre} ${attendee.apellidos}`.trim();
+      setUndoNotice({
+        type: 'success',
+        message: `Acceso deshecho: ${fullName} (${attendee.codigo_unico}) vuelve a estar PENDIENTE${
+          usedOffline ? ' (offline)' : ''
+        }.`,
+      });
+    } catch (err) {
+      setUndoNotice({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'No se pudo deshacer el acceso.',
+      });
+    } finally {
+      setUndoingCode(null);
+      if (usbPistolAutoFocus) {
+        window.setTimeout(() => manualInputRef.current?.focus(), 30);
+      }
+    }
+  }
+
   async function handleManualSubmit(e: React.FormEvent) {
     e.preventDefault();
     unlockAudio();
@@ -984,6 +1099,25 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
                     Offline (pendiente sync)
                   </span>
                 )}
+              </div>
+              <div className="pt-2">
+                <button
+                  type="button"
+                  disabled={undoingCode === lastResult.attendee.codigo_unico.toUpperCase()}
+                  onClick={() => void handleUndoCheckIn(lastResult.attendee!)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-white/40 bg-black/25 px-4 py-2 text-xs font-bold text-white transition hover:bg-black/40 disabled:opacity-50"
+                >
+                  <RotateCcw
+                    className={`h-3.5 w-3.5 ${
+                      undoingCode === lastResult.attendee.codigo_unico.toUpperCase()
+                        ? 'animate-spin'
+                        : ''
+                    }`}
+                  />
+                  {undoingCode === lastResult.attendee.codigo_unico.toUpperCase()
+                    ? 'Deshaciendo acceso...'
+                    : '¿Error al escanear? Deshacer este acceso'}
+                </button>
               </div>
             </div>
           )}
@@ -1600,9 +1734,25 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
 
                   <div className="flex items-center gap-2">
                     {entered ? (
-                      <span className="rounded-full bg-sem-valid/15 px-2.5 py-1 text-xs font-bold text-sem-valid">
-                        Dentro ({a.hora_entrada})
-                      </span>
+                      <>
+                        <span className="rounded-full bg-sem-valid/15 px-2.5 py-1 text-xs font-bold text-sem-valid">
+                          Dentro ({a.hora_entrada})
+                        </span>
+                        <button
+                          type="button"
+                          disabled={undoingCode === a.codigo_unico.toUpperCase()}
+                          onClick={() => void handleUndoCheckIn(a)}
+                          title="Deshacer acceso y devolver a Pendiente"
+                          className="inline-flex items-center gap-1 rounded-xl border border-sem-warn/40 bg-sem-warn/12 px-2.5 py-1.5 text-xs font-bold text-sem-warn transition hover:bg-sem-warn/20 disabled:opacity-50"
+                        >
+                          <RotateCcw
+                            className={`h-3.5 w-3.5 ${
+                              undoingCode === a.codigo_unico.toUpperCase() ? 'animate-spin' : ''
+                            }`}
+                          />
+                          Deshacer
+                        </button>
+                      </>
                     ) : (
                       <button
                         type="button"
@@ -1623,85 +1773,142 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
         )}
       </section>
 
+      {/* Aviso tras deshacer un acceso */}
+      {undoNotice && (
+        <div
+          className={`flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-sm font-semibold ${
+            undoNotice.type === 'success'
+              ? 'border-brand-accent/35 bg-brand-soft text-brand-accent'
+              : 'border-sem-invalid/35 bg-sem-invalid/10 text-sem-invalid'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            <RotateCcw className="h-4 w-4 shrink-0" />
+            {undoNotice.message}
+          </span>
+          <button
+            type="button"
+            onClick={() => setUndoNotice(null)}
+            className="rounded-lg px-2 py-1 text-xs font-bold opacity-80 hover:opacity-100"
+          >
+            Cerrar
+          </button>
+        </div>
+      )}
+
       {/* Historial instantáneo de últimos escaneos en puerta */}
       {history.length > 0 && (
         <section className="rounded-2xl border border-line bg-surface p-4 sm:p-5">
-          <h3 className="text-xs font-bold tracking-wider text-muted uppercase">
-            Historial instantáneo en este dispositivo ({history.length})
-          </h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-bold tracking-wider text-muted uppercase">
+              Historial instantáneo en este dispositivo ({history.length})
+            </h3>
+            <span className="text-[11px] text-muted">
+              Pulsa «Deshacer» si escaneaste alguna entrada por error
+            </span>
+          </div>
           <ul className="mt-3 divide-y divide-line">
-            {history.map((item) => (
-              <li
-                key={item.id}
-                className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm"
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  {item.result.status === 'ALLOWED' && (
-                    <span className="rounded-full bg-sem-valid/15 px-2.5 py-0.5 text-xs font-extrabold text-sem-valid">
-                      PERMITIDO
-                    </span>
-                  )}
-                  {item.result.status === 'INSPECT' && (
-                    <span className="rounded-full bg-brand-soft px-2.5 py-0.5 text-xs font-extrabold text-brand-accent">
-                      CONSULTA
-                    </span>
-                  )}
-                  {(item.result.status === 'ALREADY_USED' ||
-                    item.result.status === 'ANTI_PASSBACK' ||
-                    item.result.status === 'OUT_OF_TIME_WINDOW') && (
-                    <span className="rounded-full bg-sem-warn/15 px-2.5 py-0.5 text-xs font-extrabold text-sem-warn">
-                      {item.result.status === 'ANTI_PASSBACK'
-                        ? 'ANTI-PASSBACK'
-                        : item.result.status === 'OUT_OF_TIME_WINDOW'
-                          ? 'FUERA HORARIO'
-                          : 'DUPLICADO'}
-                    </span>
-                  )}
-                  {(item.result.status === 'NOT_FOUND' ||
-                    item.result.status === 'INVALID_SIGNATURE' ||
-                    item.result.status === 'REVOKED' ||
-                    item.result.status === 'BLACKLISTED') && (
-                    <span className="rounded-full bg-sem-invalid/15 px-2.5 py-0.5 text-xs font-extrabold text-sem-invalid">
-                      {item.result.status === 'INVALID_SIGNATURE'
-                        ? 'FIRMA INVÁLIDA'
-                        : item.result.status === 'REVOKED'
-                          ? 'ANULADA'
-                          : item.result.status === 'BLACKLISTED'
-                            ? 'LISTA NEGRA'
-                            : 'NO VÁLIDO'}
-                    </span>
-                  )}
-                  <span className="font-semibold text-ink">
-                    {item.result.attendee
-                      ? `${item.result.attendee.nombre} ${item.result.attendee.apellidos}`
-                      : 'Código desconocido'}
-                  </span>
-                  {item.result.offline && (
-                    <span className="rounded bg-bg px-1.5 py-0.5 text-[10px] font-bold text-muted">
-                      OFFLINE
-                    </span>
-                  )}
-                  {item.result.attendee?.etiquetas?.map((tg) => (
+            {history.map((item) => {
+              const attendee = item.result.attendee;
+              const canUndo =
+                item.result.status === 'ALLOWED' && Boolean(attendee) && !item.undone;
+              const isUndoingThis =
+                Boolean(attendee) && undoingCode === attendee!.codigo_unico.toUpperCase();
+
+              return (
+                <li
+                  key={item.id}
+                  className={`flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm ${
+                    item.undone ? 'opacity-65' : ''
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    {item.result.status === 'ALLOWED' && item.undone && (
+                      <span className="rounded-full border border-line bg-bg px-2.5 py-0.5 text-xs font-extrabold text-muted">
+                        DESHECHO
+                      </span>
+                    )}
+                    {item.result.status === 'ALLOWED' && !item.undone && (
+                      <span className="rounded-full bg-sem-valid/15 px-2.5 py-0.5 text-xs font-extrabold text-sem-valid">
+                        PERMITIDO
+                      </span>
+                    )}
+                    {item.result.status === 'INSPECT' && (
+                      <span className="rounded-full bg-brand-soft px-2.5 py-0.5 text-xs font-extrabold text-brand-accent">
+                        CONSULTA
+                      </span>
+                    )}
+                    {(item.result.status === 'ALREADY_USED' ||
+                      item.result.status === 'ANTI_PASSBACK' ||
+                      item.result.status === 'OUT_OF_TIME_WINDOW') && (
+                      <span className="rounded-full bg-sem-warn/15 px-2.5 py-0.5 text-xs font-extrabold text-sem-warn">
+                        {item.result.status === 'ANTI_PASSBACK'
+                          ? 'ANTI-PASSBACK'
+                          : item.result.status === 'OUT_OF_TIME_WINDOW'
+                            ? 'FUERA HORARIO'
+                            : 'DUPLICADO'}
+                      </span>
+                    )}
+                    {(item.result.status === 'NOT_FOUND' ||
+                      item.result.status === 'INVALID_SIGNATURE' ||
+                      item.result.status === 'REVOKED' ||
+                      item.result.status === 'BLACKLISTED') && (
+                      <span className="rounded-full bg-sem-invalid/15 px-2.5 py-0.5 text-xs font-extrabold text-sem-invalid">
+                        {item.result.status === 'INVALID_SIGNATURE'
+                          ? 'FIRMA INVÁLIDA'
+                          : item.result.status === 'REVOKED'
+                            ? 'ANULADA'
+                            : item.result.status === 'BLACKLISTED'
+                              ? 'LISTA NEGRA'
+                              : 'NO VÁLIDO'}
+                      </span>
+                    )}
                     <span
-                      key={tg}
-                      className={`rounded px-1.5 py-0.5 text-[10px] font-extrabold uppercase ${
-                        tagToneMap.get(tg) === 'warn'
-                          ? 'bg-sem-warn/15 text-sem-warn'
-                          : tagToneMap.get(tg) === 'invalid'
-                            ? 'bg-sem-invalid/15 text-sem-invalid'
-                            : 'bg-brand-soft text-brand-accent'
-                      }`}
+                      className={`font-semibold text-ink ${item.undone ? 'line-through' : ''}`}
                     >
-                      {tg}
+                      {attendee ? `${attendee.nombre} ${attendee.apellidos}` : 'Código desconocido'}
                     </span>
-                  ))}
-                </div>
-                <div className="flex items-center gap-3 font-mono text-xs text-muted">
-                  <span className="font-bold text-ink">{item.result.code}</span>
-                  <span>{item.timestamp}</span>
-                </div>
-              </li>
-            ))}
+                    {item.result.offline && (
+                      <span className="rounded bg-bg px-1.5 py-0.5 text-[10px] font-bold text-muted">
+                        OFFLINE
+                      </span>
+                    )}
+                    {attendee?.etiquetas?.map((tg) => (
+                      <span
+                        key={tg}
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-extrabold uppercase ${
+                          tagToneMap.get(tg) === 'warn'
+                            ? 'bg-sem-warn/15 text-sem-warn'
+                            : tagToneMap.get(tg) === 'invalid'
+                              ? 'bg-sem-invalid/15 text-sem-invalid'
+                              : 'bg-brand-soft text-brand-accent'
+                        }`}
+                      >
+                        {tg}
+                      </span>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-2.5 font-mono text-xs text-muted">
+                    <span className="font-bold text-ink">{item.result.code}</span>
+                    <span>{item.timestamp}</span>
+                    {canUndo && attendee && (
+                      <button
+                        type="button"
+                        disabled={isUndoingThis}
+                        onClick={() => void handleUndoCheckIn(attendee)}
+                        title="Deshacer este acceso y devolver la entrada a Pendiente"
+                        className="inline-flex items-center gap-1 rounded-lg border border-sem-warn/40 bg-sem-warn/12 px-2.5 py-1 font-sans text-[11px] font-bold text-sem-warn transition hover:bg-sem-warn/20 disabled:opacity-50"
+                      >
+                        <RotateCcw
+                          className={`h-3 w-3 ${isUndoingThis ? 'animate-spin' : ''}`}
+                        />
+                        {isUndoingThis ? '...' : 'Deshacer'}
+                      </button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         </section>
       )}

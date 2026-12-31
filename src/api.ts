@@ -743,6 +743,22 @@ export async function toggleAttendee(
   return handleJson(res);
 }
 
+export async function undoAttendeeCheckIn(
+  slug: string,
+  id: number
+): Promise<{ ok: boolean; attendee: Attendee; stats: Stats }> {
+  const res = await fetch(
+    `/api/events/${encodeURIComponent(slug)}/attendees/${id}/toggle`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ status: 'NO' }),
+    }
+  );
+  return handleJson(res);
+}
+
 export async function setAttendeeRevoked(
   slug: string,
   id: number,

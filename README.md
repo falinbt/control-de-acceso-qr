@@ -346,7 +346,7 @@ Como Administrador principal, entra en **Usuarios registrados**, busca a la pers
 En el panel de Administrador pulsa **Modo Standby**. Podrás activar un aviso temporal, elegir qué apartados se pausan y cuáles no, y añadir en la lista de excepciones a las personas que sí puedan seguir entrando mientras haces tus cambios.
 
 ### ↩️ ¿Qué hago si alguien escanea una entrada por accidente?
-Ve a la pestaña **Gestión y Excel**, busca el nombre de la persona y pulsa el botón **SÍ** de su fila para volverlo a poner en **NO**.
+No hace falta salir del escáner: puedes pulsar **Deshacer este acceso** directamente en la tarjeta verde que acaba de aparecer, en el botón **Deshacer** junto a cualquiera de los últimos asistentes en el **Historial instantáneo** del escáner, o desde la búsqueda manual de puerta (y también sigue disponible en **Gestión y Excel**). La entrada vuelve al instante a estado **Pendiente**.
 
 ### 🔇 ¿Por qué no suena el pitido cuando escaneo con el móvil?
 Comprueba que el móvil no tenga activado el modo silencio y pulsa el botón de probar sonido dentro del escáner para darle permiso al navegador a reproducir audio.

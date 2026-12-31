@@ -2027,11 +2027,31 @@ app.delete(
 app.patch(
   '/api/events/:slug/attendees/:id/toggle',
   requireAuth,
-  requireStandbyAllowed('organizer_panel'),
   resolveEventMiddleware,
   async (req, res) => {
     try {
-      const result = await toggleAttendeeStatus(req.event.id, req.params.id);
+      const requestedStatus =
+        req.body?.status === 'NO' || req.body?.status === 'SÍ' ? req.body.status : null;
+      const standbyFeature =
+        req.session?.role === 'event' || requestedStatus === 'NO'
+          ? 'door_scanner'
+          : 'organizer_panel';
+      const settings = await getStandbySettings();
+      if (
+        settings.enabled &&
+        settings.disabled_features[standbyFeature] &&
+        !isSessionExempt(settings, req.session, req.manager)
+      ) {
+        res.status(503).json({
+          error: settings.message,
+          code: 'APP_STANDBY',
+          feature: standbyFeature,
+          standbyMessage: settings.message,
+        });
+        return;
+      }
+
+      const result = await toggleAttendeeStatus(req.event.id, req.params.id, requestedStatus);
       if (!result) {
         res.status(404).json({ error: 'Asistente no encontrado.' });
         return;
