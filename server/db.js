@@ -4282,17 +4282,6 @@ export async function getUserTicketsByEmail(rawEmail, isVerified = true) {
           ? 'EXPIRED'
           : 'ACTIVE';
 
-    let walletExpiresAt = '';
-    let walletExpiresLabel = '';
-    if (/^\d{4}-\d{2}-\d{2}$/.test(resolvedDate)) {
-      const [y, m, d] = resolvedDate.split('-').map(Number);
-      const nextDay = new Date(Date.UTC(y, m - 1, d + 1, 6, 0, 0));
-      walletExpiresAt = nextDay.toISOString();
-      walletExpiresLabel = `${String(nextDay.getUTCDate()).padStart(2, '0')}/${String(
-        nextDay.getUTCMonth() + 1
-      ).padStart(2, '0')}/${nextDay.getUTCFullYear()}`;
-    }
-
     const eventId = Number(row.event_id);
     const codigoUnico = String(row.codigo_unico ?? '');
     const qrToken = signQrPayload(eventId, codigoUnico, 2);
@@ -4321,8 +4310,6 @@ export async function getUserTicketsByEmail(rawEmail, isVerified = true) {
       is_expired: isExpired,
       is_today: isToday,
       lifecycle_status: lifecycleStatus,
-      wallet_expires_at: walletExpiresAt,
-      wallet_expires_label: walletExpiresLabel,
       event: {
         id: eventId,
         slug: String(row.event_slug ?? ''),

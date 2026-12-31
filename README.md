@@ -41,14 +41,14 @@ Elige la parte que necesites ahora mismo:
 Esta web está pensada para tres tipos de personas. Así funciona para cada una:
 
 ### 🙋 1. Para los asistentes (las personas que van a tu evento)
-* Entran con su correo electrónico y su contraseña.
-* Ven en su móvil **todas sus entradas** organizadas (próximas, de hoy y pasadas).
-* Saben al instante **con qué entradas ya han entrado** y cuáles siguen sin usar.
-* Al tocar una entrada, el código se hace **gigante con la pantalla iluminada** para que en la puerta se lea en menos de un segundo.
+* Entran con su correo electrónico y su contraseña (y pueden editar su nombre visible o cambiar su contraseña cuando quieran desde **Mi cuenta y seguridad**).
+* Ven arriba sus **Próximas entradas activas** (con tarjeta destacada de su próximo evento, cuenta atrás, buscador y filtros), y al final del listado sus **Entradas usadas y expiradas** (marcadas como **USADA** con la hora exacta o **EXPIRADA** al día siguiente del evento).
+* Pueden copiar su código en 1 toque, **añadir el evento al calendario (`.ics`)**, abrir **Cómo llegar** en Google Maps, compartir el resumen o descargar la entrada en PNG.
+* Al tocar **Ampliar QR / barras**, el código se hace **gigante sobre fondo blanco brillante** (manteniendo la pantalla encendida) y, si llevan varias entradas juntas (por ejemplo, de una familia), pueden pasar entre ellas con flechas sin cerrar la pantalla.
 
 ### 📋 2. Para los organizadores y el personal de puerta
 * **Elige el formato de entrada:** puedes crear cada evento con **Código QR** (rápido y sencillo, con tu logo en el centro) o con **Código de barras** (ideal si tienes pistolas lectoras USB o Bluetooth como las de un supermercado).
-* **Sube tu lista de Excel o añade a mano:** puedes importar una hoja de Excel entera o apuntar a una persona en 5 segundos. Además, puedes crear **varias entradas distintas de golpe** para la misma persona (por ejemplo, 4 entradas para una misma familia, cada una con su propio código único).
+* **Sube tu lista de Excel o añade a mano:** puedes importar una hoja de Excel entera o apuntar a una persona en 5 segundos. Además, puedes crear **varias entradas distintas de golpe** para la misma persona (por ejemplo, 4 entradas para una misma familia, cada una con su propio código único) y también dar de alta **cuentas completas de usuarios asistentes por Excel** con su propia plantilla descargable.
 * **Imprime o manda por WhatsApp:** genera folios A4 listos para imprimir y recortar, o descarga una carpeta `.zip` con **todas las entradas completas en foto** (con nombre, evento, fecha, lugar, tu logo y el código) para mandarlas por WhatsApp.
 * **Escanea como quieras en la puerta:**
   * Con la cámara de cualquier **móvil o tablet**.
@@ -56,6 +56,7 @@ Esta web está pensada para tres tipos de personas. Así funciona para cada una:
   * Con una **pistola lectora de códigos de barras** conectada al ordenador o tablet.
   * Escribiendo el código a mano o **buscando al invitado por nombre, correo o DNI** si se quedó sin batería.
 * **Funciona aunque se vaya internet:** antes de abrir puertas pulsas un botón para guardar la lista en el móvil y puedes seguir escaneando sin cobertura; cuando vuelve internet, se actualiza todo solo.
+* **Deshacer escaneos al instante desde el escáner:** si escaneas una entrada por error, puedes deshacerla en 1 toque desde la tarjeta verde, desde el historial instantáneo de últimos escaneos o desde la búsqueda manual (tanto con internet como sin conexión).
 * **Antifraude y control total:** códigos protegidos contra falsificaciones, alertas con sonidos distintos si alguien intenta entrar dos veces, **lista negra** para bloquear correos/teléfonos/DNI conflictivos, botón para **anular una entrada perdida en 1 clic** y **horarios límite** (por ejemplo, «entrada válida solo hasta la 01:00»).
 * **Tu propio diseño:** pon tu **propio logo** (aparece en la web, en las entradas y dentro del QR), crea tus propias **etiquetas** (VIP, Familia, Menor, Personal o las que tú quieras) y elige entre **Modo Claro y Modo Oscuro**.
 
@@ -106,7 +107,7 @@ Para crear un evento nuevo, pulsa **Crear nuevo evento** y rellena unos pocos da
    * 🔳 **Código QR** — el cuadrado clásico, rápido de leer con cualquier móvil y con tu logo en el centro.
    * ▌║ **Código de barras** — barras verticales clásicas, perfecto si usas **pistolas lectoras profesionales** conectadas al ordenador o tablet.
 
-Desde esta misma pantalla también puedes pulsar **Personalizar logo y etiquetas** para subir el logotipo de tu asociación/empresa y crear tus propias etiquetas de entrada (además de las que ya vienen: *Familia*, *Personal*, *VIP*, *Menor de edad*, *Con consumición*, *Prensa*).
+Desde esta misma pantalla también puedes pulsar **Personalizar logo y etiquetas** para subir el logotipo de tu asociación/empresa y crear tus propias etiquetas de entrada (además de las que ya vienen: *Familia*, *Personal*, *VIP*, *Menor de edad*, *Con consumición*, *Prensa*), y descargar la **plantilla de Excel para crear cuentas completas de usuarios asistentes** de golpe.
 
 ---
 
@@ -202,10 +203,10 @@ Tienes **3 formas muy cómodas** de comprobar una entrada:
 Cuando un invitado entra con su correo electrónico y contraseña, ve directamente su apartado **Mis Entradas**:
 
 * Arriba aparecen sus **Próximas entradas activas** (con tarjeta destacada de su próximo evento, cuenta atrás, buscador y filtros).
-* Cada entrada activa incluye botones oficiales para **Añadir a Apple Wallet** y **Añadir a Google Wallet** (con caducidad automática al día siguiente del evento), además de **Calendario (.ics)**, **Cómo llegar (Google Maps)**, **Copiar código** y **Descargar PNG**.
-* Al pulsar **Ampliar QR / barras**, el código ocupa toda la pantalla sobre fondo blanco brillante (manteniendo la pantalla encendida) y permite pasar entre varias entradas seguidas con flechas.
-* En cuanto una entrada se escanea en la puerta o pasa la fecha del evento, pasa automáticamente al final de su pantalla en la sección **Entradas usadas y expiradas** (marcada claramente como **USADA** o **EXPIRADA**).
-* Desde la pestaña **Mi cuenta y seguridad** puede editar su nombre, cambiar su contraseña, descargar una copia de sus datos o borrar su cuenta cuando quiera.
+* Cada entrada activa incluye botones rápidos para **Añadir al calendario (`.ics`)**, **Cómo llegar (Google Maps)**, **Copiar código**, **Compartir** y **Descargar PNG**.
+* Al pulsar **Ampliar QR / barras**, el código ocupa toda la pantalla sobre fondo blanco brillante (manteniendo la pantalla encendida) y permite pasar entre varias entradas seguidas con flechas (`← 1 / N →`).
+* En cuanto una entrada se escanea en la puerta o pasa el día del evento, baja automáticamente al final de su pantalla en la sección **Entradas usadas y expiradas** (marcada claramente como **USADA** con la hora de entrada o **EXPIRADA**).
+* Desde la pestaña **Mi cuenta y seguridad** puede editar su nombre visible, cambiar su propia contraseña, descargar una copia de sus datos o borrar su cuenta cuando quiera.
 
 ---
 

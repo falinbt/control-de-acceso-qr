@@ -271,8 +271,6 @@ export interface UserTicket {
   is_expired: boolean;
   is_today: boolean;
   lifecycle_status?: 'ACTIVE' | 'USED' | 'EXPIRED' | 'REVOKED';
-  wallet_expires_at?: string;
-  wallet_expires_label?: string;
   event: {
     id: number;
     slug: string;
@@ -288,36 +286,12 @@ export interface UserTicket {
   };
 }
 
-export interface WalletPassResponse {
-  ok: boolean;
-  platform: 'apple' | 'google';
-  mode: 'live' | 'preview';
-  configured: boolean;
-  lifecycle: 'ACTIVE' | 'USED' | 'EXPIRED' | 'REVOKED';
-  expiresAt: string;
-  expiresLabel: string;
-  hasExplicitDate: boolean;
-  barcodeFormat: 'qr' | 'barcode';
-  barcodeValue: string;
-  downloadUrl?: string;
-  saveUrl?: string | null;
-  serialNumber?: string;
-  objectId?: string;
-  passJson?: Record<string, unknown>;
-  objectPayload?: Record<string, unknown>;
-}
-
 export interface UserTicketsResponse {
   email: string;
   displayName?: string;
   memberSince?: string;
   emailVerified: boolean;
   smtpConfigured?: boolean;
-  walletCapabilities?: {
-    appleConfigured: boolean;
-    googleConfigured: boolean;
-    mode: 'live' | 'preview';
-  };
   today: string;
   upcoming: UserTicket[];
   expired: UserTicket[];

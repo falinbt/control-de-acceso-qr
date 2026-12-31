@@ -43,21 +43,18 @@ import {
 import {
   changeUserPassword,
   deleteUserAccount,
-  fetchAppleWalletPass,
-  fetchGoogleWalletPass,
   fetchUserTickets,
   resendUserVerification,
   UnauthorizedError,
   updateUserProfile,
   verifyUserWithTicketCode,
 } from '../api';
-import type { LegalPageId, UserTicket, UserTicketsResponse, WalletPassResponse } from '../types';
+import type { LegalPageId, UserTicket, UserTicketsResponse } from '../types';
 import type { ThemePreference } from '../utils/theme';
 import { generateTicketCodeDataUrl } from '../utils/qr';
 import { BrandLogo, DEFAULT_LOGO_URL } from './BrandLogo';
 import { ThemeToggle } from './ThemeToggle';
 import { LegalFooter } from './LegalFooter';
-import { WalletPassModal } from './WalletPassModal';
 
 interface UserPortalProps {
   userEmail: string;
@@ -173,14 +170,6 @@ export const UserPortal: React.FC<UserPortalProps> = ({
   const [copiedCodeId, setCopiedCodeId] = useState<number | null>(null);
   const [sharedTicketId, setSharedTicketId] = useState<number | null>(null);
   const [showTips, setShowTips] = useState(false);
-
-  // Apple Wallet y Google Wallet
-  const [walletLoadingKey, setWalletLoadingKey] = useState<string | null>(null);
-  const [walletError, setWalletError] = useState<string | null>(null);
-  const [walletModal, setWalletModal] = useState<{
-    ticket: UserTicket;
-    passData: WalletPassResponse;
-  } | null>(null);
 
   // Buscador y filtros rápidos
   const [searchQuery, setSearchQuery] = useState('');
@@ -669,42 +658,6 @@ export const UserPortal: React.FC<UserPortalProps> = ({
     }
   }
 
-  async function handleOpenWallet(ticket: UserTicket, platform: 'apple' | 'google') {
-    const key = `${ticket.id}:${platform}`;
-    setWalletLoadingKey(key);
-    setWalletError(null);
-    try {
-      const res =
-        platform === 'apple'
-          ? await fetchAppleWalletPass(ticket.id)
-          : await fetchGoogleWalletPass(ticket.id);
-
-      if (platform === 'apple' && res.configured && res.downloadUrl) {
-        // En iOS/macOS con certificados oficiales firmados, lanza directamente el .pkpass nativo
-        window.location.href = res.downloadUrl;
-        return;
-      }
-      if (platform === 'google' && res.configured && res.saveUrl) {
-        window.open(res.saveUrl, '_blank', 'noopener,noreferrer');
-        return;
-      }
-
-      setWalletModal({ ticket, passData: res });
-    } catch (err) {
-      if (err instanceof UnauthorizedError) {
-        onUnauthorized();
-        return;
-      }
-      setWalletError(
-        err instanceof Error
-          ? err.message
-          : `No se pudo abrir el pase para ${platform === 'apple' ? 'Apple Wallet' : 'Google Wallet'}.`
-      );
-    } finally {
-      setWalletLoadingKey(null);
-    }
-  }
-
   function renderTicketCard(ticket: UserTicket) {
     const entered = ticket.ha_entrado === 'SÍ';
     const revoked = Boolean(ticket.revoked);
@@ -837,7 +790,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
             ) : ticket.is_expired ? (
               <>
                 <Clock className="h-4 w-4 shrink-0" />
-                Expirada (evento finalizado · archivada en Wallet)
+                Expirada (evento finalizado)
               </>
             ) : (
               <>
@@ -998,49 +951,6 @@ export const UserPortal: React.FC<UserPortalProps> = ({
           </div>
         </div>
 
-        {/* Botones oficiales de Apple Wallet y Google Wallet (solo entradas activas) */}
-        {isActive && (
-          <div className="border-t border-line bg-surface px-5 py-3">
-            <div className="flex flex-wrap items-center justify-center gap-2.5 sm:justify-start">
-              <button
-                type="button"
-                disabled={walletLoadingKey === `${ticket.id}:apple`}
-                onClick={() => void handleOpenWallet(ticket, 'apple')}
-                title="Añadir a Cartera de Apple (Apple Wallet)"
-                className="inline-flex items-center justify-center rounded-xl transition hover:scale-[1.02] active:scale-[0.98] disabled:opacity-55"
-              >
-                <img
-                  src="/badges/add-to-apple-wallet.png"
-                  alt="Add to Apple Wallet"
-                  draggable={false}
-                  className="h-10 w-auto object-contain"
-                />
-              </button>
-
-              <button
-                type="button"
-                disabled={walletLoadingKey === `${ticket.id}:google`}
-                onClick={() => void handleOpenWallet(ticket, 'google')}
-                title="Añadir a Google Wallet"
-                className="inline-flex items-center justify-center rounded-full transition hover:scale-[1.02] active:scale-[0.98] disabled:opacity-55"
-              >
-                <img
-                  src="/badges/add-to-google-wallet.png"
-                  alt="Add to Google Wallet"
-                  draggable={false}
-                  className="h-10 w-auto object-contain"
-                />
-              </button>
-            </div>
-            {ticket.wallet_expires_label && (
-              <p className="mt-1.5 text-center text-[11px] text-muted sm:text-left">
-                Expira y se archiva automáticamente en Wallet el {ticket.wallet_expires_label} (al
-                día siguiente del evento).
-              </p>
-            )}
-          </div>
-        )}
-
         {/* Botones de acción principales */}
         <div className="flex items-center gap-2 border-t border-line bg-bg px-5 py-3">
           <button
@@ -1169,19 +1079,6 @@ export const UserPortal: React.FC<UserPortalProps> = ({
         {error && (
           <div className="rounded-2xl border border-sem-invalid/30 bg-sem-invalid/10 p-4 text-sm font-medium text-sem-invalid">
             {error}
-          </div>
-        )}
-
-        {walletError && (
-          <div className="flex items-center justify-between gap-3 rounded-2xl border border-sem-invalid/30 bg-sem-invalid/10 p-4 text-sm font-medium text-sem-invalid">
-            <span>{walletError}</span>
-            <button
-              type="button"
-              onClick={() => setWalletError(null)}
-              className="rounded-lg px-2 py-1 text-xs font-bold hover:bg-sem-invalid/10"
-            >
-              Cerrar
-            </button>
           </div>
         )}
 
@@ -1352,34 +1249,6 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                           <Maximize2 className="h-4 w-4" />
                           Mostrar pase en puerta
                         </button>
-                        <div className="flex flex-wrap items-center justify-center gap-2 sm:justify-end">
-                          <button
-                            type="button"
-                            disabled={walletLoadingKey === `${nextHighlightTicket.id}:apple`}
-                            onClick={() => void handleOpenWallet(nextHighlightTicket, 'apple')}
-                            className="inline-flex items-center rounded-xl transition hover:scale-[1.03] active:scale-[0.98] disabled:opacity-55"
-                          >
-                            <img
-                              src="/badges/add-to-apple-wallet.png"
-                              alt="Add to Apple Wallet"
-                              draggable={false}
-                              className="h-9 w-auto object-contain"
-                            />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={walletLoadingKey === `${nextHighlightTicket.id}:google`}
-                            onClick={() => void handleOpenWallet(nextHighlightTicket, 'google')}
-                            className="inline-flex items-center rounded-full transition hover:scale-[1.03] active:scale-[0.98] disabled:opacity-55"
-                          >
-                            <img
-                              src="/badges/add-to-google-wallet.png"
-                              alt="Add to Google Wallet"
-                              draggable={false}
-                              className="h-9 w-auto object-contain"
-                            />
-                          </button>
-                        </div>
                         <div className="flex flex-wrap items-center justify-center gap-2 sm:justify-end">
                           <button
                             type="button"
@@ -1868,19 +1737,6 @@ export const UserPortal: React.FC<UserPortalProps> = ({
       </main>
 
       <LegalFooter onOpenLegal={onOpenLegal} />
-
-      {/* MODAL REALISTA DE APPLE WALLET / GOOGLE WALLET */}
-      {walletModal && (
-        <WalletPassModal
-          ticket={walletModal.ticket}
-          passData={walletModal.passData}
-          qrSrc={qrMap[`${walletModal.ticket.id}:${walletModal.ticket.codigo_unico}`]}
-          logoUrl={logoUrl}
-          onClose={() => setWalletModal(null)}
-          onOpenFullscreen={() => setZoomTicketId(walletModal.ticket.id)}
-          onDownloadPng={() => void handleDownloadPng(walletModal.ticket)}
-        />
-      )}
 
       {/* VISTA AMPLIADA DE ALTA LUMINANCIA A PANTALLA COMPLETA + CARRUSEL DE PASES */}
       {zoomTicket && (

@@ -75,12 +75,6 @@ import {
 } from './db.js';
 import { renderFullTicketPng } from './ticket-image.js';
 import {
-  buildApplePkpassBuffer,
-  buildAppleWalletPassData,
-  buildGoogleWalletPassData,
-  getWalletCapabilities,
-} from './services/wallet.js';
-import {
   parseExcelBuffer,
   buildExcelBuffer,
   buildTemplateBuffer,
@@ -1239,7 +1233,6 @@ app.get(
       displayName: user.display_name || '',
       memberSince: user.created_at || '',
       smtpConfigured: isMailerConfigured(),
-      walletCapabilities: getWalletCapabilities(),
     });
   } catch (err) {
     res.status(500).json({ error: err.message || 'Error al cargar tus entradas.' });
@@ -1296,109 +1289,6 @@ app.get(
     res.status(500).json({ error: err.message || 'Error al descargar la entrada.' });
   }
 });
-
-app.get(
-  '/api/user/tickets/:id/wallet/apple',
-  requireAuth,
-  requireUser,
-  requireStandbyAllowed('user_portal'),
-  async (req, res) => {
-    try {
-      const user = await findUserById(req.session.userId);
-      if (!user || !user.email_verified) {
-        res.status(403).json({
-          error: 'Debes verificar tu correo electrónico antes de añadir entradas a Apple Wallet.',
-        });
-        return;
-      }
-
-      const ticket = await getUserSingleTicket(user.email, req.params.id);
-      if (!ticket) {
-        res.status(404).json({ error: 'Entrada no encontrada para tu cuenta.' });
-        return;
-      }
-      if (ticket.revoked) {
-        res.status(403).json({ error: 'Esta entrada ha sido anulada por el organizador.' });
-        return;
-      }
-      if (ticket.ha_entrado === 'SÍ') {
-        res.status(403).json({ error: 'Esta entrada ya ha sido utilizada en el recinto.' });
-        return;
-      }
-      if (ticket.is_expired) {
-        res.status(403).json({ error: 'Esta entrada ya ha expirado.' });
-        return;
-      }
-
-      const origin = getAppOrigin(req);
-      const wantsDownload = String(req.query.download || '') === '1';
-
-      if (wantsDownload) {
-        const pkpass = await buildApplePkpassBuffer(ticket, origin);
-        res.setHeader('Content-Type', 'application/vnd.apple.pkpass');
-        res.setHeader('Content-Disposition', `attachment; filename="${pkpass.filename}"`);
-        res.setHeader('X-Wallet-Signed', pkpass.signed ? '1' : '0');
-        res.send(pkpass.buffer);
-        return;
-      }
-
-      const passData = buildAppleWalletPassData(ticket, origin);
-      res.json({
-        ok: true,
-        ...passData,
-        downloadUrl: `/api/user/tickets/${ticket.id}/wallet/apple?download=1`,
-      });
-    } catch (err) {
-      res.status(500).json({
-        error: err.message || 'No se pudo generar el pase de Apple Wallet.',
-      });
-    }
-  }
-);
-
-app.get(
-  '/api/user/tickets/:id/wallet/google',
-  requireAuth,
-  requireUser,
-  requireStandbyAllowed('user_portal'),
-  async (req, res) => {
-    try {
-      const user = await findUserById(req.session.userId);
-      if (!user || !user.email_verified) {
-        res.status(403).json({
-          error: 'Debes verificar tu correo electrónico antes de añadir entradas a Google Wallet.',
-        });
-        return;
-      }
-
-      const ticket = await getUserSingleTicket(user.email, req.params.id);
-      if (!ticket) {
-        res.status(404).json({ error: 'Entrada no encontrada para tu cuenta.' });
-        return;
-      }
-      if (ticket.revoked) {
-        res.status(403).json({ error: 'Esta entrada ha sido anulada por el organizador.' });
-        return;
-      }
-      if (ticket.ha_entrado === 'SÍ') {
-        res.status(403).json({ error: 'Esta entrada ya ha sido utilizada en el recinto.' });
-        return;
-      }
-      if (ticket.is_expired) {
-        res.status(403).json({ error: 'Esta entrada ya ha expirado.' });
-        return;
-      }
-
-      const origin = getAppOrigin(req);
-      const passData = buildGoogleWalletPassData(ticket, origin);
-      res.json({ ok: true, ...passData });
-    } catch (err) {
-      res.status(500).json({
-        error: err.message || 'No se pudo generar el pase de Google Wallet.',
-      });
-    }
-  }
-);
 
 app.patch(
   '/api/user/profile',
