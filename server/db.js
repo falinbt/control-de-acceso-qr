@@ -452,6 +452,7 @@ export async function ensureSchema() {
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             email TEXT NOT NULL UNIQUE,
             password_hash TEXT NOT NULL,
+            display_name TEXT NOT NULL DEFAULT '',
             email_verified INTEGER NOT NULL DEFAULT 0,
             privacy_accepted_at TEXT NOT NULL DEFAULT '',
             consent_version TEXT NOT NULL DEFAULT '',
@@ -482,6 +483,7 @@ export async function ensureSchema() {
       );
 
       await ensureColumns(db, 'users', [
+        ['display_name', "TEXT NOT NULL DEFAULT ''"],
         ['email_verified', 'INTEGER NOT NULL DEFAULT 1'],
         ['privacy_accepted_at', "TEXT NOT NULL DEFAULT ''"],
         ['consent_version', "TEXT NOT NULL DEFAULT ''"],
@@ -1040,7 +1042,7 @@ export async function authenticateManagerByIdentifier(rawIdentifier, rawPassword
       blockedResult = {
         ok: false,
         reason: 'REVOKED',
-        error: 'Tu cuenta de gestor ha sido revocada por el administrador.',
+        error: 'Se ha producido un error al iniciar sesión. Por favor, comunícate con el administrador.',
       };
       continue;
     }
@@ -1068,7 +1070,7 @@ export async function authenticateManager(rawUsername, rawPassword) {
     return {
       ok: false,
       reason: 'REVOKED',
-      error: 'Tu cuenta de gestor ha sido revocada por el administrador.',
+      error: 'Se ha producido un error al iniciar sesión. Por favor, comunícate con el administrador.',
     };
   }
   if (manager.is_expired) {
@@ -3231,7 +3233,7 @@ export async function findUserByEmail(rawEmail) {
   if (!email) return null;
 
   const res = await db.execute({
-    sql: `SELECT id, email, password_hash, email_verified, privacy_accepted_at, consent_version, age_confirmed, created_at
+    sql: `SELECT id, email, password_hash, display_name, email_verified, privacy_accepted_at, consent_version, age_confirmed, created_at
           FROM users WHERE LOWER(email) = ? LIMIT 1`,
     args: [email],
   });
@@ -3241,6 +3243,7 @@ export async function findUserByEmail(rawEmail) {
     id: Number(row.id),
     email: String(row.email),
     password_hash: String(row.password_hash),
+    display_name: String(row.display_name ?? ''),
     email_verified: Number(row.email_verified) === 1,
     privacy_accepted_at: String(row.privacy_accepted_at ?? ''),
     consent_version: String(row.consent_version ?? ''),
@@ -3256,7 +3259,7 @@ export async function findUserById(id) {
   if (!Number.isInteger(uid)) return null;
 
   const res = await db.execute({
-    sql: `SELECT id, email, email_verified, privacy_accepted_at, consent_version, age_confirmed, created_at
+    sql: `SELECT id, email, display_name, email_verified, privacy_accepted_at, consent_version, age_confirmed, created_at
           FROM users WHERE id = ? LIMIT 1`,
     args: [uid],
   });
@@ -3265,12 +3268,67 @@ export async function findUserById(id) {
   return {
     id: Number(row.id),
     email: String(row.email),
+    display_name: String(row.display_name ?? ''),
     email_verified: Number(row.email_verified) === 1,
     privacy_accepted_at: String(row.privacy_accepted_at ?? ''),
     consent_version: String(row.consent_version ?? ''),
     age_confirmed: Number(row.age_confirmed) === 1,
     created_at: String(row.created_at ?? ''),
   };
+}
+
+export async function updateUserProfile(userId, { displayName = '' } = {}) {
+  await ensureSchema();
+  const db = getDb();
+  const uid = Number(userId);
+  if (!Number.isInteger(uid)) {
+    throw new Error('Usuario no válido.');
+  }
+  const cleanName = String(displayName ?? '').trim().slice(0, 80);
+  await db.execute({
+    sql: `UPDATE users SET display_name = ? WHERE id = ?`,
+    args: [cleanName, uid],
+  });
+  return findUserById(uid);
+}
+
+export async function changeUserPassword(userId, currentPassword, newPassword) {
+  await ensureSchema();
+  const db = getDb();
+  const uid = Number(userId);
+  if (!Number.isInteger(uid)) {
+    throw new Error('Usuario no válido.');
+  }
+  const curr = String(currentPassword ?? '');
+  const next = String(newPassword ?? '');
+  if (!curr) {
+    throw new Error('Debes introducir tu contraseña actual.');
+  }
+  if (next.length < 6) {
+    throw new Error('La nueva contraseña debe tener al menos 6 caracteres.');
+  }
+  if (curr === next) {
+    throw new Error('La nueva contraseña debe ser diferente a la actual.');
+  }
+
+  const res = await db.execute({
+    sql: `SELECT id, email, password_hash FROM users WHERE id = ? LIMIT 1`,
+    args: [uid],
+  });
+  const row = res.rows[0];
+  if (!row) {
+    throw new Error('Cuenta de usuario no encontrada.');
+  }
+  if (!verifyUserPassword(curr, String(row.password_hash ?? ''))) {
+    throw new Error('La contraseña actual no es correcta.');
+  }
+
+  const newHash = hashUserPassword(next);
+  await db.execute({
+    sql: `UPDATE users SET password_hash = ? WHERE id = ?`,
+    args: [newHash, uid],
+  });
+  return { ok: true, email: String(row.email) };
 }
 
 export async function createEmailVerificationToken(userId) {
@@ -3517,6 +3575,7 @@ export async function exportUserPersonalData(userId, rawEmail) {
     exportado_en: new Date().toISOString(),
     cuenta: {
       email: user.email,
+      nombre_visible: user.display_name || null,
       correo_verificado: user.email_verified,
       fecha_registro: user.created_at,
       consentimiento_privacidad_aceptado_en: user.privacy_accepted_at || null,
@@ -3766,12 +3825,17 @@ function generateAutoBulkPassword(prefix = 'Qr-') {
   return `${prefix}${suffix}`;
 }
 
-export async function bulkImportMasterUsers(rows, { updateExistingPassword = false } = {}) {
+export async function bulkImportMasterUsers(
+  rows,
+  { updateExistingPassword = false, allowManagers = true } = {}
+) {
   await ensureSchema();
   const db = getDb();
   const adminCreds = await getAdminCredentials();
   const reservedAdminLower = adminCreds.username.toLowerCase();
   const acceptedAt = new Date().toISOString();
+  // Por seguridad, solo el administrador principal puede sobreescribir contraseñas de usuarios ya existentes
+  const canUpdateExisting = Boolean(allowManagers && updateExistingPassword);
 
   const summary = {
     processed: 0,
@@ -3801,13 +3865,26 @@ export async function bulkImportMasterUsers(rows, { updateExistingPassword = fal
       rawTipo
     );
     const isExplicitUser = ['usuario', 'asistente', 'basico', 'user', 'cliente'].includes(rawTipo);
-    const targetKind = isExplicitManager
-      ? 'manager'
-      : isExplicitUser
-        ? 'user'
-        : rawId.includes('@')
+
+    if (!allowManagers && isExplicitManager) {
+      summary.errors.push({
+        row: row.rowNumber,
+        identifier: rawId,
+        reason:
+          'Solo el administrador principal puede crear cuentas de organizador. Usa esta plantilla para crear usuarios asistentes con correo electrónico.',
+      });
+      continue;
+    }
+
+    const targetKind = !allowManagers
+      ? 'user'
+      : isExplicitManager
+        ? 'manager'
+        : isExplicitUser
           ? 'user'
-          : 'manager';
+          : rawId.includes('@')
+            ? 'user'
+            : 'manager';
 
     let finalPass = String(row.password ?? '').trim();
     let autoGenerated = false;
@@ -3834,19 +3911,28 @@ export async function bulkImportMasterUsers(rows, { updateExistingPassword = fal
         continue;
       }
 
+      const displayName = String(row.nombre ?? '').trim().slice(0, 80);
       const existing = await findUserByEmail(email);
       if (existing) {
-        if (updateExistingPassword) {
+        if (canUpdateExisting) {
           const newHash = hashUserPassword(finalPass);
-          await db.execute({
-            sql: `UPDATE users SET password_hash = ?, email_verified = 1 WHERE id = ?`,
-            args: [newHash, existing.id],
-          });
+          if (displayName) {
+            await db.execute({
+              sql: `UPDATE users SET password_hash = ?, display_name = ?, email_verified = 1 WHERE id = ?`,
+              args: [newHash, displayName, existing.id],
+            });
+          } else {
+            await db.execute({
+              sql: `UPDATE users SET password_hash = ?, email_verified = 1 WHERE id = ?`,
+              args: [newHash, existing.id],
+            });
+          }
           summary.updated++;
           summary.credentials.push({
             tipo: 'Usuario',
             identifier: email,
             password: finalPass,
+            displayName: displayName || existing.display_name || undefined,
             action: 'updated',
             autoGenerated,
           });
@@ -3862,15 +3948,16 @@ export async function bulkImportMasterUsers(rows, { updateExistingPassword = fal
 
       const hash = hashUserPassword(finalPass);
       await db.execute({
-        sql: `INSERT INTO users (email, password_hash, email_verified, privacy_accepted_at, consent_version, age_confirmed)
-              VALUES (?, ?, 1, ?, ?, 1)`,
-        args: [email, hash, acceptedAt, CURRENT_CONSENT_VERSION],
+        sql: `INSERT INTO users (email, password_hash, display_name, email_verified, privacy_accepted_at, consent_version, age_confirmed)
+              VALUES (?, ?, ?, 1, ?, ?, 1)`,
+        args: [email, hash, displayName, acceptedAt, CURRENT_CONSENT_VERSION],
       });
       summary.createdUsers++;
       summary.credentials.push({
         tipo: 'Usuario',
         identifier: email,
         password: finalPass,
+        displayName: displayName || undefined,
         action: 'created',
         autoGenerated,
       });

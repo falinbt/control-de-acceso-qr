@@ -52,6 +52,8 @@ import {
   toggleAttendeeStatus,
   clearAllAttendees,
   findUserById,
+  updateUserProfile,
+  changeUserPassword,
   registerUser,
   createEmailVerificationToken,
   verifyEmailWithToken,
@@ -342,7 +344,7 @@ async function requireAuth(req, res, next) {
       if (!liveManager) {
         res.setHeader('Set-Cookie', buildSessionCookieHeader(req, '', true));
         res.status(401).json({
-          error: 'Tu sesión de gestor ha sido revocada, actualizada o ha caducado.',
+          error: 'Se ha producido un error con tu sesión. Por favor, comunícate con el administrador.',
           code: 'SESSION_REVOKED',
         });
         return;
@@ -1228,6 +1230,8 @@ app.get(
     const data = await getUserTicketsByEmail(user.email, user.email_verified);
     res.json({
       ...data,
+      displayName: user.display_name || '',
+      memberSince: user.created_at || '',
       smtpConfigured: isMailerConfigured(),
     });
   } catch (err) {
@@ -1286,6 +1290,49 @@ app.get(
   }
 });
 
+app.patch(
+  '/api/user/profile',
+  requireAuth,
+  requireUser,
+  requireStandbyAllowed('user_portal'),
+  async (req, res) => {
+    try {
+      const updated = await updateUserProfile(req.session.userId, {
+        displayName: req.body?.displayName ?? '',
+      });
+      res.json({
+        ok: true,
+        displayName: updated?.display_name || '',
+        message: 'Nombre actualizado correctamente.',
+      });
+    } catch (err) {
+      res.status(400).json({ error: err.message || 'No se pudo actualizar tu perfil.' });
+    }
+  }
+);
+
+app.post(
+  '/api/user/change-password',
+  requireAuth,
+  requireUser,
+  requireStandbyAllowed('user_portal'),
+  async (req, res) => {
+    try {
+      await changeUserPassword(
+        req.session.userId,
+        req.body?.currentPassword,
+        req.body?.newPassword
+      );
+      res.json({
+        ok: true,
+        message: 'Tu contraseña se ha actualizado correctamente.',
+      });
+    } catch (err) {
+      res.status(400).json({ error: err.message || 'No se pudo cambiar tu contraseña.' });
+    }
+  }
+);
+
 app.get('/api/user/export-data', requireAuth, requireUser, async (req, res) => {
   try {
     const payload = await exportUserPersonalData(
@@ -1329,45 +1376,63 @@ app.get('/api/admin/smtp-status', requireAuth, requireAdmin, (_req, res) => {
   });
 });
 
-app.get('/api/admin/users/master-template', requireAuth, requireAdmin, async (_req, res) => {
-  try {
-    const buffer = await buildMasterUsersTemplateBuffer();
-    res.setHeader(
-      'Content-Type',
-      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-    );
-    res.setHeader(
-      'Content-Disposition',
-      'attachment; filename="plantilla_usuarios_maestra.xlsx"'
-    );
-    res.send(buffer);
-  } catch (err) {
-    res.status(500).json({ error: err.message || 'Error al generar la plantilla maestra.' });
-  }
-});
-
-app.post('/api/admin/users/bulk-upload', requireAuth, requireAdmin, (req, res) => {
-  upload.single('file')(req, res, async (uploadErr) => {
-    if (uploadErr) {
-      res.status(400).json({ error: uploadErr.message || 'Error al recibir el archivo.' });
-      return;
-    }
-    if (!req.file) {
-      res.status(400).json({ error: 'Debes seleccionar un archivo Excel (.xlsx).' });
-      return;
-    }
+app.get(
+  '/api/admin/users/master-template',
+  requireAuth,
+  requireOrganizer,
+  requireStandbyAllowed('organizer_panel'),
+  async (req, res) => {
     try {
-      const updateExistingPassword = String(req.body?.updateExistingPassword || '') === 'true';
-      const rows = await parseMasterUsersExcelBuffer(req.file.buffer);
-      const summary = await bulkImportMasterUsers(rows, { updateExistingPassword });
-      res.json({ ok: true, ...summary });
+      const isAdminRole = req.session?.role === 'admin';
+      const buffer = await buildMasterUsersTemplateBuffer({ allowManagers: isAdminRole });
+      const filename = isAdminRole
+        ? 'plantilla_usuarios_maestra.xlsx'
+        : 'plantilla_usuarios_asistentes.xlsx';
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      );
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.send(buffer);
     } catch (err) {
-      res.status(400).json({
-        error: err.message || 'No se pudo procesar la plantilla maestra de usuarios.',
-      });
+      res.status(500).json({ error: err.message || 'Error al generar la plantilla de usuarios.' });
     }
-  });
-});
+  }
+);
+
+app.post(
+  '/api/admin/users/bulk-upload',
+  requireAuth,
+  requireOrganizer,
+  requireStandbyAllowed('organizer_panel'),
+  (req, res) => {
+    upload.single('file')(req, res, async (uploadErr) => {
+      if (uploadErr) {
+        res.status(400).json({ error: uploadErr.message || 'Error al recibir el archivo.' });
+        return;
+      }
+      if (!req.file) {
+        res.status(400).json({ error: 'Debes seleccionar un archivo Excel (.xlsx).' });
+        return;
+      }
+      try {
+        const isAdminRole = req.session?.role === 'admin';
+        const updateExistingPassword =
+          isAdminRole && String(req.body?.updateExistingPassword || '') === 'true';
+        const rows = await parseMasterUsersExcelBuffer(req.file.buffer);
+        const summary = await bulkImportMasterUsers(rows, {
+          updateExistingPassword,
+          allowManagers: isAdminRole,
+        });
+        res.json({ ok: true, ...summary });
+      } catch (err) {
+        res.status(400).json({
+          error: err.message || 'No se pudo procesar el archivo Excel de usuarios.',
+        });
+      }
+    });
+  }
+);
 
 app.get('/api/admin/users', requireAuth, requireAdmin, async (req, res) => {
   try {

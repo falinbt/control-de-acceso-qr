@@ -292,21 +292,29 @@ export async function buildTemplateBuffer() {
   return Buffer.from(arrayBuffer);
 }
 
-export async function buildMasterUsersTemplateBuffer() {
+export async function buildMasterUsersTemplateBuffer({ allowManagers = true } = {}) {
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'Control de Acceso QR';
   workbook.created = new Date();
 
   const sheet = workbook.addWorksheet('Usuarios');
-  sheet.columns = [
-    { header: 'Usuario_o_Email', key: 'identifier', width: 30 },
-    { header: 'Contrasena', key: 'password', width: 20 },
-    { header: 'Tipo', key: 'tipo', width: 16 },
-    { header: 'Nombre', key: 'nombre', width: 24 },
-    { header: 'Email_Contacto', key: 'email_contacto', width: 28 },
-    { header: 'Limite_Eventos', key: 'limite_eventos', width: 16 },
-    { header: 'Caducidad', key: 'caducidad', width: 16 },
-  ];
+  if (allowManagers) {
+    sheet.columns = [
+      { header: 'Usuario_o_Email', key: 'identifier', width: 30 },
+      { header: 'Contrasena', key: 'password', width: 20 },
+      { header: 'Tipo', key: 'tipo', width: 16 },
+      { header: 'Nombre', key: 'nombre', width: 24 },
+      { header: 'Email_Contacto', key: 'email_contacto', width: 28 },
+      { header: 'Limite_Eventos', key: 'limite_eventos', width: 16 },
+      { header: 'Caducidad', key: 'caducidad', width: 16 },
+    ];
+  } else {
+    sheet.columns = [
+      { header: 'Email', key: 'identifier', width: 32 },
+      { header: 'Contrasena', key: 'password', width: 22 },
+      { header: 'Nombre', key: 'nombre', width: 28 },
+    ];
+  }
 
   const headerRow = sheet.getRow(1);
   headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
@@ -318,42 +326,61 @@ export async function buildMasterUsersTemplateBuffer() {
   headerRow.alignment = { vertical: 'middle', horizontal: 'left' };
   headerRow.height = 24;
 
-  const samples = [
-    {
-      identifier: 'ana.garcia@ejemplo.es',
-      password: 'ClaveUser2026',
-      tipo: 'Usuario',
-      nombre: '',
-      email_contacto: '',
-      limite_eventos: '',
-      caducidad: '',
-    },
-    {
-      identifier: 'carlos.lopez@ejemplo.es',
-      password: '',
-      tipo: 'Usuario',
-      nombre: '',
-      email_contacto: '',
-      limite_eventos: '',
-      caducidad: '',
-    },
-    {
-      identifier: 'sala_central',
-      password: 'ClaveOrg2026',
-      tipo: 'Organizador',
-      nombre: 'Sala Central SL',
-      email_contacto: 'ana.garcia@ejemplo.es',
-      limite_eventos: 5,
-      caducidad: '2027-12-31',
-    },
-  ];
+  if (allowManagers) {
+    const samples = [
+      {
+        identifier: 'ana.garcia@ejemplo.es',
+        password: 'ClaveUser2026',
+        tipo: 'Usuario',
+        nombre: 'Ana García',
+        email_contacto: '',
+        limite_eventos: '',
+        caducidad: '',
+      },
+      {
+        identifier: 'carlos.lopez@ejemplo.es',
+        password: '',
+        tipo: 'Usuario',
+        nombre: 'Carlos López',
+        email_contacto: '',
+        limite_eventos: '',
+        caducidad: '',
+      },
+      {
+        identifier: 'sala_central',
+        password: 'ClaveOrg2026',
+        tipo: 'Organizador',
+        nombre: 'Sala Central SL',
+        email_contacto: 'ana.garcia@ejemplo.es',
+        limite_eventos: 5,
+        caducidad: '2027-12-31',
+      },
+    ];
 
-  for (const row of samples) {
-    const added = sheet.addRow(row);
-    added.getCell('tipo').alignment = { horizontal: 'center' };
-    added.getCell('limite_eventos').alignment = { horizontal: 'center' };
+    for (const row of samples) {
+      const added = sheet.addRow(row);
+      added.getCell('tipo').alignment = { horizontal: 'center' };
+      added.getCell('limite_eventos').alignment = { horizontal: 'center' };
+    }
+    sheet.autoFilter = 'A1:G1';
+  } else {
+    const samples = [
+      {
+        identifier: 'ana.garcia@ejemplo.es',
+        password: 'ClaveUser2026',
+        nombre: 'Ana García',
+      },
+      {
+        identifier: 'carlos.lopez@ejemplo.es',
+        password: '',
+        nombre: 'Carlos López',
+      },
+    ];
+    for (const row of samples) {
+      sheet.addRow(row);
+    }
+    sheet.autoFilter = 'A1:C1';
   }
-  sheet.autoFilter = 'A1:G1';
 
   const guide = workbook.addWorksheet('Instrucciones');
   guide.columns = [
@@ -362,36 +389,54 @@ export async function buildMasterUsersTemplateBuffer() {
   ];
   guide.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
   guide.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF003DA5' } };
-  guide.addRows([
-    {
-      col: 'Usuario_o_Email *',
-      desc: 'Obligatorio. Correo electrónico si es Usuario asistente, o nombre de usuario (3-32 caracteres) si es Organizador.',
-    },
-    {
-      col: 'Contrasena',
-      desc: 'Mínimo 6 caracteres. Si se deja vacía, la app generará una contraseña segura automáticamente y te la mostrará al subir el Excel.',
-    },
-    {
-      col: 'Tipo',
-      desc: 'Opcional: escribe "Usuario" (asistente) u "Organizador" (gestor de puertas). Si se deja vacío, cualquier correo con @ se crea como Usuario y cualquier texto sin @ como Organizador.',
-    },
-    {
-      col: 'Nombre',
-      desc: 'Opcional (solo Organizador). Nombre visible o empresa del organizador.',
-    },
-    {
-      col: 'Email_Contacto',
-      desc: 'Opcional (solo Organizador). Si coincide con el correo de un Usuario asistente, al iniciar sesión la app le preguntará si quiere entrar como Organizador o como Usuario.',
-    },
-    {
-      col: 'Limite_Eventos',
-      desc: 'Opcional (solo Organizador). Número máximo de eventos permitidos (0 o vacío = ilimitado).',
-    },
-    {
-      col: 'Caducidad',
-      desc: 'Opcional (solo Organizador). Fecha límite de acceso en formato AAAA-MM-DD (ej. 2027-12-31).',
-    },
-  ]);
+
+  if (allowManagers) {
+    guide.addRows([
+      {
+        col: 'Usuario_o_Email *',
+        desc: 'Obligatorio. Correo electrónico si es Usuario asistente, o nombre de usuario (3-32 caracteres) si es Organizador.',
+      },
+      {
+        col: 'Contrasena',
+        desc: 'Mínimo 6 caracteres. Si se deja vacía, la app generará una contraseña segura automáticamente y te la mostrará al subir el Excel.',
+      },
+      {
+        col: 'Tipo',
+        desc: 'Opcional: escribe "Usuario" (asistente) u "Organizador" (gestor de puertas). Si se deja vacío, cualquier correo con @ se crea como Usuario y cualquier texto sin @ como Organizador.',
+      },
+      {
+        col: 'Nombre',
+        desc: 'Opcional. Nombre visible de la persona (Usuario) o nombre/empresa (Organizador).',
+      },
+      {
+        col: 'Email_Contacto',
+        desc: 'Opcional (solo Organizador). Si coincide con el correo de un Usuario asistente, al iniciar sesión la app le preguntará si quiere entrar como Organizador o como Usuario.',
+      },
+      {
+        col: 'Limite_Eventos',
+        desc: 'Opcional (solo Organizador). Número máximo de eventos permitidos (0 o vacío = ilimitado).',
+      },
+      {
+        col: 'Caducidad',
+        desc: 'Opcional (solo Organizador). Fecha límite de acceso en formato AAAA-MM-DD (ej. 2027-12-31).',
+      },
+    ]);
+  } else {
+    guide.addRows([
+      {
+        col: 'Email *',
+        desc: 'Obligatorio. Correo electrónico del asistente (se creará una cuenta completa ya verificada lista para entrar en "Mis Entradas").',
+      },
+      {
+        col: 'Contrasena',
+        desc: 'Opcional (mínimo 6 caracteres). Si se deja vacía, la aplicación creará una contraseña segura automáticamente y te la mostrará al subir el archivo.',
+      },
+      {
+        col: 'Nombre',
+        desc: 'Opcional. Nombre visible del asistente en su portal personal de entradas.',
+      },
+    ]);
+  }
 
   const arrayBuffer = await workbook.xlsx.writeBuffer();
   return Buffer.from(arrayBuffer);

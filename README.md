@@ -358,4 +358,5 @@ Comprueba que el móvil no tenga activado el modo silencio y pulsa el botón de 
 Este proyecto es de **código abierto bajo licencia libre MIT** ([LICENSE](LICENSE)). Puedes usarlo gratis para tus eventos personales, asociaciones, colegios o empresas, y adaptarlo libremente.
 
 * ⭐ Si te ha servido, **dale una estrella (Star)** arriba en GitHub.
+* 🤖 ¿Quieres crear tu propia versión personalizada desde cero con **Antigravity**? Usa el prompt listo para copiar y pegar en [PROMPT_ANTIGRAVITY.md](PROMPT_ANTIGRAVITY.md).
 * 💬 ¿Tienes una sugerencia o encontraste algún fallo? Abre un comentario en la pestaña **Issues** de GitHub.

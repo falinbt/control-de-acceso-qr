@@ -414,6 +414,36 @@ export async function deleteMyAccountAndData(
 
 export const deleteUserAccount = deleteMyAccountAndData;
 
+export async function updateUserProfile(displayName: string): Promise<{
+  ok: boolean;
+  displayName: string;
+  message: string;
+}> {
+  const res = await fetch('/api/user/profile', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+    body: JSON.stringify({ displayName }),
+  });
+  return handleJson(res);
+}
+
+export async function changeUserPassword(
+  currentPassword: string,
+  newPassword: string
+): Promise<{
+  ok: boolean;
+  message: string;
+}> {
+  const res = await fetch('/api/user/change-password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+    body: JSON.stringify({ currentPassword, newPassword }),
+  });
+  return handleJson(res);
+}
+
 export async function fetchSmtpStatus(): Promise<{ configured: boolean; sender: string }> {
   const res = await fetch('/api/admin/smtp-status', { credentials: 'same-origin' });
   return handleJson(res);

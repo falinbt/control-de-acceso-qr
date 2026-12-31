@@ -434,14 +434,16 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
     setMasterUploadResult(null);
     setCopiedBulkCreds(false);
     try {
-      const res = await uploadMasterUsersExcel(file, masterUpdateExisting);
+      const res = await uploadMasterUsersExcel(file, isAdmin && masterUpdateExisting);
       setMasterUploadResult(res);
-      await loadRegisteredUsers(usersSearch);
-      await loadManagersList();
-      setManagersRefreshTick((v) => v + 1);
+      if (isAdmin) {
+        await loadRegisteredUsers(usersSearch);
+        await loadManagersList();
+        setManagersRefreshTick((v) => v + 1);
+      }
     } catch (err) {
       setMasterUploadError(
-        err instanceof Error ? err.message : 'No se pudo procesar el Excel maestro de usuarios.'
+        err instanceof Error ? err.message : 'No se pudo procesar el archivo Excel de usuarios.'
       );
     } finally {
       setUploadingMasterExcel(false);
@@ -1599,65 +1601,92 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
           </section>
         )}
 
-        {/* Alta masiva de usuarios mediante Plantilla Maestra Excel (SOLO ADMIN) */}
-        {isAdmin && (
-          <section className="space-y-4 rounded-2xl border border-line bg-surface p-5 sm:p-6">
-            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-              <div>
-                <h3 className="flex items-center gap-2 text-lg font-bold text-ink">
-                  <FileSpreadsheet className="h-5 w-5 text-brand-accent" />
-                  Alta masiva de usuarios por Excel (Plantilla Maestra)
-                </h3>
+        {/* Alta masiva de usuarios mediante Plantilla Excel (ADMIN y ORGANIZADORES) */}
+        <section className="space-y-4 rounded-2xl border border-line bg-surface p-5 sm:p-6">
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div>
+              <h3 className="flex items-center gap-2 text-lg font-bold text-ink">
+                <FileSpreadsheet className="h-5 w-5 text-brand-accent" />
+                {isAdmin
+                  ? 'Alta masiva de usuarios por Excel (Plantilla Maestra)'
+                  : 'Alta masiva de usuarios asistentes por Excel'}
+              </h3>
+              {isAdmin ? (
                 <p className="mt-1 text-sm text-muted">
                   Descarga la plantilla maestra, rellena{' '}
                   <code className="rounded bg-bg px-1.5 py-0.5 text-xs font-semibold text-ink">
                     Usuario_o_Email
+                  </code>
+                  ,{' '}
+                  <code className="rounded bg-bg px-1.5 py-0.5 text-xs font-semibold text-ink">
+                    Contrasena
                   </code>{' '}
                   y{' '}
                   <code className="rounded bg-bg px-1.5 py-0.5 text-xs font-semibold text-ink">
-                    Contrasena
+                    Nombre
                   </code>{' '}
                   (y opcionalmente{' '}
                   <code className="rounded bg-bg px-1 py-0.5 text-xs text-ink">
                     Tipo: Usuario / Organizador
                   </code>
-                  ) y súbela para registrar todas las cuentas de golpe.
+                  ) y súbela para registrar todas las cuentas completas de golpe.
                 </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2.5">
-                <a
-                  href="/api/admin/users/master-template"
-                  download
-                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-line bg-bg px-4 py-2.5 text-sm font-bold text-ink transition hover:bg-brand-soft"
-                >
-                  <FileSpreadsheet className="h-4 w-4 text-brand-accent" />
-                  Descargar Plantilla Maestra (.xlsx)
-                </a>
-
-                <button
-                  type="button"
-                  disabled={uploadingMasterExcel}
-                  onClick={() => masterExcelInputRef.current?.click()}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-brand px-5 py-2.5 text-sm font-bold text-on-brand transition hover:bg-brand-hover disabled:opacity-50"
-                >
-                  {uploadingMasterExcel ? (
-                    <RefreshCw className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Upload className="h-4 w-4" />
-                  )}
-                  {uploadingMasterExcel ? 'Registrando cuentas...' : 'Subir Excel de usuarios'}
-                </button>
-                <input
-                  ref={masterExcelInputRef}
-                  type="file"
-                  accept=".xlsx"
-                  onChange={(e) => void handleMasterUsersFileChange(e)}
-                  className="hidden"
-                />
-              </div>
+              ) : (
+                <p className="mt-1 text-sm text-muted">
+                  Descarga la plantilla de usuarios, rellena{' '}
+                  <code className="rounded bg-bg px-1.5 py-0.5 text-xs font-semibold text-ink">
+                    Email
+                  </code>
+                  ,{' '}
+                  <code className="rounded bg-bg px-1.5 py-0.5 text-xs font-semibold text-ink">
+                    Contrasena
+                  </code>{' '}
+                  (opcional, se genera automáticamente si la dejas vacía) y{' '}
+                  <code className="rounded bg-bg px-1.5 py-0.5 text-xs font-semibold text-ink">
+                    Nombre
+                  </code>
+                  . Se crearán cuentas completas y verificadas listas para que tus invitados entren en{' '}
+                  <strong className="text-ink">Mis Entradas</strong>.
+                </p>
+              )}
             </div>
 
+            <div className="flex flex-wrap items-center gap-2.5">
+              <a
+                href="/api/admin/users/master-template"
+                download
+                className="inline-flex items-center justify-center gap-2 rounded-xl border border-line bg-bg px-4 py-2.5 text-sm font-bold text-ink transition hover:bg-brand-soft"
+              >
+                <FileSpreadsheet className="h-4 w-4 text-brand-accent" />
+                {isAdmin
+                  ? 'Descargar Plantilla Maestra (.xlsx)'
+                  : 'Descargar plantilla de usuarios (.xlsx)'}
+              </a>
+
+              <button
+                type="button"
+                disabled={uploadingMasterExcel}
+                onClick={() => masterExcelInputRef.current?.click()}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-brand px-5 py-2.5 text-sm font-bold text-on-brand transition hover:bg-brand-hover disabled:opacity-50"
+              >
+                {uploadingMasterExcel ? (
+                  <RefreshCw className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Upload className="h-4 w-4" />
+                )}
+                {uploadingMasterExcel ? 'Registrando cuentas...' : 'Subir Excel de usuarios'}
+              </button>
+              <input
+                ref={masterExcelInputRef}
+                type="file"
+                accept=".xlsx"
+                onChange={(e) => void handleMasterUsersFileChange(e)}
+                className="hidden"
+              />
+            </div>
+          </div>
+
+          {isAdmin && (
             <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-line bg-bg px-3.5 py-2 text-xs font-medium text-muted">
               <input
                 type="checkbox"
@@ -1668,129 +1697,137 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
               Si un usuario o correo ya existe, actualizar su contraseña con la del Excel (si se
               deja desmarcado, los existentes se omiten sin cambios)
             </label>
+          )}
 
-            {masterUploadError && (
-              <div className="flex items-start gap-2 rounded-xl border border-sem-invalid/30 bg-sem-invalid/10 px-4 py-3 text-sm font-medium text-sem-invalid">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>{masterUploadError}</span>
-              </div>
-            )}
+          {masterUploadError && (
+            <div className="flex items-start gap-2 rounded-xl border border-sem-invalid/30 bg-sem-invalid/10 px-4 py-3 text-sm font-medium text-sem-invalid">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{masterUploadError}</span>
+            </div>
+          )}
 
-            {masterUploadResult && (
-              <div className="space-y-3 rounded-xl border border-sem-valid/35 bg-sem-valid/10 p-4 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="flex items-center gap-2 text-sm font-bold text-ink">
-                    <CheckCircle2 className="h-4 w-4 text-sem-valid" />
-                    Importación completada: {masterUploadResult.createdUsers} usuario(s) básicos y{' '}
-                    {masterUploadResult.createdManagers} organizador(es) creados
-                    {masterUploadResult.updated > 0
-                      ? ` · ${masterUploadResult.updated} actualizado(s)`
-                      : ''}
-                    {masterUploadResult.skipped.length > 0
-                      ? ` · ${masterUploadResult.skipped.length} omitido(s)`
-                      : ''}
-                    {masterUploadResult.errors.length > 0
-                      ? ` · ${masterUploadResult.errors.length} error(es)`
-                      : ''}
-                  </p>
-                  {masterUploadResult.credentials.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const txt = masterUploadResult.credentials
-                          .map((c) => `[${c.tipo}] ${c.identifier} | Clave: ${c.password}`)
-                          .join('\n');
-                        navigator.clipboard?.writeText(txt).catch(() => {});
-                        setCopiedBulkCreds(true);
-                        setTimeout(() => setCopiedBulkCreds(false), 2000);
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 py-1.5 text-xs font-bold text-on-brand hover:bg-brand-hover"
-                    >
-                      {copiedBulkCreds ? (
-                        <>
-                          <Check className="h-3.5 w-3.5" />
-                          Credenciales copiadas
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="h-3.5 w-3.5" />
-                          Copiar credenciales ({masterUploadResult.credentials.length})
-                        </>
-                      )}
-                    </button>
-                  )}
-                </div>
-
+          {masterUploadResult && (
+            <div className="space-y-3 rounded-xl border border-sem-valid/35 bg-sem-valid/10 p-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="flex items-center gap-2 text-sm font-bold text-ink">
+                  <CheckCircle2 className="h-4 w-4 text-sem-valid" />
+                  Importación completada: {masterUploadResult.createdUsers} usuario(s) completos
+                  {isAdmin && masterUploadResult.createdManagers > 0
+                    ? ` y ${masterUploadResult.createdManagers} organizador(es)`
+                    : ''}{' '}
+                  creados
+                  {masterUploadResult.updated > 0
+                    ? ` · ${masterUploadResult.updated} actualizado(s)`
+                    : ''}
+                  {masterUploadResult.skipped.length > 0
+                    ? ` · ${masterUploadResult.skipped.length} omitido(s)`
+                    : ''}
+                  {masterUploadResult.errors.length > 0
+                    ? ` · ${masterUploadResult.errors.length} error(es)`
+                    : ''}
+                </p>
                 {masterUploadResult.credentials.length > 0 && (
-                  <div className="max-h-48 overflow-y-auto rounded-lg border border-line bg-bg">
-                    <table className="w-full border-collapse text-left text-xs">
-                      <thead>
-                        <tr className="border-b border-line bg-surface font-bold text-muted uppercase">
-                          <th className="px-3 py-2">Tipo</th>
-                          <th className="px-3 py-2">Usuario / Correo</th>
-                          <th className="px-3 py-2">Contraseña</th>
-                          <th className="px-3 py-2">Estado</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-line">
-                        {masterUploadResult.credentials.map((c, idx) => (
-                          <tr key={`${c.tipo}-${c.identifier}-${idx}`}>
-                            <td className="px-3 py-1.5 font-bold text-brand-accent">{c.tipo}</td>
-                            <td className="px-3 py-1.5 font-mono text-ink">{c.identifier}</td>
-                            <td className="px-3 py-1.5 font-mono font-bold text-ink">
-                              {c.password}
-                              {c.autoGenerated && (
-                                <span className="ml-1.5 rounded bg-brand-soft px-1.5 py-0.5 text-[10px] text-brand-accent">
-                                  auto
-                                </span>
-                              )}
-                            </td>
-                            <td className="px-3 py-1.5 text-sem-valid">
-                              {c.action === 'updated' ? 'Actualizado' : 'Creado'}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-
-                {masterUploadResult.skipped.length > 0 && (
-                  <div className="rounded-lg border border-sem-warn/35 bg-bg p-3">
-                    <p className="font-bold text-sem-warn">
-                      Omitidos ({masterUploadResult.skipped.length}):
-                    </p>
-                    <ul className="mt-1 list-disc space-y-0.5 pl-4 text-muted">
-                      {masterUploadResult.skipped.map((s, i) => (
-                        <li key={i}>
-                          Fila {s.row} (<code className="font-mono text-ink">{s.identifier}</code>):{' '}
-                          {s.reason}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                {masterUploadResult.errors.length > 0 && (
-                  <div className="rounded-lg border border-sem-invalid/35 bg-bg p-3">
-                    <p className="font-bold text-sem-invalid">
-                      Errores ({masterUploadResult.errors.length}):
-                    </p>
-                    <ul className="mt-1 list-disc space-y-0.5 pl-4 text-muted">
-                      {masterUploadResult.errors.map((errItem, i) => (
-                        <li key={i}>
-                          Fila {errItem.row} (
-                          <code className="font-mono text-ink">{errItem.identifier || 'vacío'}</code>
-                          ): {errItem.reason}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const txt = masterUploadResult.credentials
+                        .map(
+                          (c) =>
+                            `[${c.tipo}] ${c.displayName ? `${c.displayName} — ` : ''}${c.identifier} | Clave: ${c.password}`
+                        )
+                        .join('\n');
+                      navigator.clipboard?.writeText(txt).catch(() => {});
+                      setCopiedBulkCreds(true);
+                      setTimeout(() => setCopiedBulkCreds(false), 2000);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 py-1.5 text-xs font-bold text-on-brand hover:bg-brand-hover"
+                  >
+                    {copiedBulkCreds ? (
+                      <>
+                        <Check className="h-3.5 w-3.5" />
+                        Credenciales copiadas
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        Copiar credenciales ({masterUploadResult.credentials.length})
+                      </>
+                    )}
+                  </button>
                 )}
               </div>
-            )}
-          </section>
-        )}
+
+              {masterUploadResult.credentials.length > 0 && (
+                <div className="max-h-48 overflow-y-auto rounded-lg border border-line bg-bg">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-line bg-surface font-bold text-muted uppercase">
+                        <th className="px-3 py-2">Tipo</th>
+                        <th className="px-3 py-2">Nombre</th>
+                        <th className="px-3 py-2">Usuario / Correo</th>
+                        <th className="px-3 py-2">Contraseña</th>
+                        <th className="px-3 py-2">Estado</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line">
+                      {masterUploadResult.credentials.map((c, idx) => (
+                        <tr key={`${c.tipo}-${c.identifier}-${idx}`}>
+                          <td className="px-3 py-1.5 font-bold text-brand-accent">{c.tipo}</td>
+                          <td className="px-3 py-1.5 text-muted">{c.displayName || '—'}</td>
+                          <td className="px-3 py-1.5 font-mono text-ink">{c.identifier}</td>
+                          <td className="px-3 py-1.5 font-mono font-bold text-ink">
+                            {c.password}
+                            {c.autoGenerated && (
+                              <span className="ml-1.5 rounded bg-brand-soft px-1.5 py-0.5 text-[10px] text-brand-accent">
+                                auto
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3 py-1.5 text-sem-valid">
+                            {c.action === 'updated' ? 'Actualizado' : 'Creado'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {masterUploadResult.skipped.length > 0 && (
+                <div className="rounded-lg border border-sem-warn/35 bg-bg p-3">
+                  <p className="font-bold text-sem-warn">
+                    Omitidos ({masterUploadResult.skipped.length}):
+                  </p>
+                  <ul className="mt-1 list-disc space-y-0.5 pl-4 text-muted">
+                    {masterUploadResult.skipped.map((s, i) => (
+                      <li key={i}>
+                        Fila {s.row} (<code className="font-mono text-ink">{s.identifier}</code>):{' '}
+                        {s.reason}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {masterUploadResult.errors.length > 0 && (
+                <div className="rounded-lg border border-sem-invalid/35 bg-bg p-3">
+                  <p className="font-bold text-sem-invalid">
+                    Errores ({masterUploadResult.errors.length}):
+                  </p>
+                  <ul className="mt-1 list-disc space-y-0.5 pl-4 text-muted">
+                    {masterUploadResult.errors.map((errItem, i) => (
+                      <li key={i}>
+                        Fila {errItem.row} (
+                        <code className="font-mono text-ink">{errItem.identifier || 'vacío'}</code>
+                        ): {errItem.reason}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
       </main>
 
       <LegalFooter onOpenLegal={onOpenLegal} />
