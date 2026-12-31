@@ -72,6 +72,9 @@ import {
   updateStandbySettings,
   getUserTicketsByEmail,
   getUserSingleTicket,
+  logActivity,
+  getManagerActivityReport,
+  getUserActivityReport,
 } from './db.js';
 import { renderFullTicketPng } from './ticket-image.js';
 import {
@@ -80,6 +83,8 @@ import {
   buildTemplateBuffer,
   buildMasterUsersTemplateBuffer,
   parseMasterUsersExcelBuffer,
+  buildManagerReportExcelBuffer,
+  buildUserReportExcelBuffer,
 } from './excel.js';
 import {
   createSessionToken,
@@ -105,6 +110,70 @@ app.set('trust proxy', 1);
 app.disable('x-powered-by');
 app.use(securityHeadersMiddleware);
 app.use(express.json({ limit: '1mb' }));
+
+// Captura automática de errores HTTP (4xx / 5xx) para reportes de organizadores y usuarios básicos (nunca guarda contraseñas)
+app.use('/api', (req, res, next) => {
+  const originalJson = res.json.bind(res);
+  res.json = function patchedJson(payload) {
+    if (res.statusCode >= 400 && payload && typeof payload === 'object') {
+      const sess = req.session || getSessionFromRequest(req);
+      if (sess && (sess.role === 'manager' || sess.role === 'user')) {
+        const errMsg = String(payload.error || payload.message || `Error HTTP ${res.statusCode}`).slice(
+          0,
+          300
+        );
+        const actorId = sess.role === 'manager' ? sess.managerId : sess.userId;
+        const actorIdentifier =
+          sess.role === 'manager'
+            ? req.manager?.username || sess.managerUsername || ''
+            : sess.userEmail || '';
+        void logActivity({
+          actorRole: sess.role,
+          actorId,
+          actorIdentifier,
+          targetType: sess.role,
+          targetId: actorId,
+          targetIdentifier: actorIdentifier,
+          category: 'ERROR',
+          action: 'APP_ERROR',
+          level: res.statusCode >= 500 ? 'ERROR' : 'WARN',
+          summary: `Error (${res.statusCode}) en ${req.method} ${req.originalUrl.split('?')[0]}: ${errMsg}`,
+          metadata: {
+            status: res.statusCode,
+            method: req.method,
+            path: req.originalUrl.split('?')[0],
+            code: payload.code || undefined,
+            error: errMsg,
+          },
+        });
+      }
+    }
+    return originalJson(payload);
+  };
+  next();
+});
+
+function logReqActor(req, opts) {
+  const sess = req.session;
+  if (!sess) return;
+  const actorRole = sess.role;
+  const actorId =
+    actorRole === 'manager' ? sess.managerId : actorRole === 'user' ? sess.userId : null;
+  const actorIdentifier =
+    actorRole === 'manager'
+      ? req.manager?.username || sess.managerUsername || ''
+      : actorRole === 'user'
+        ? sess.userEmail || ''
+        : actorRole === 'admin'
+          ? req.adminCreds?.username || 'admin'
+          : sess.slug || '';
+  void logActivity({
+    actorRole,
+    actorId,
+    actorIdentifier,
+    ...opts,
+  });
+}
 
 // Limitadores contra fuerza bruta en rutas sensibles
 const authLoginLimiter = createRateLimiter({
@@ -781,6 +850,14 @@ app.post('/api/auth/unified-login', authLoginLimiter, async (req, res) => {
         tokenVersion: m.token_version,
       });
       res.setHeader('Set-Cookie', buildSessionCookieHeader(req, token, false));
+      void logActivity({
+        actorRole: 'manager',
+        actorId: m.id,
+        actorIdentifier: m.username,
+        category: 'AUTH',
+        action: 'MANAGER_LOGIN',
+        summary: `Inicio de sesión de organizador (@${m.username}).`,
+      });
       res.json({
         ok: true,
         authenticated: true,
@@ -811,6 +888,14 @@ app.post('/api/auth/unified-login', authLoginLimiter, async (req, res) => {
       userEmail: u.email,
     });
     res.setHeader('Set-Cookie', buildSessionCookieHeader(req, token, false));
+    void logActivity({
+      actorRole: 'user',
+      actorId: u.id,
+      actorIdentifier: u.email,
+      category: 'AUTH',
+      action: 'USER_LOGIN',
+      summary: `Inicio de sesión en el portal "Mis Entradas" (${u.email}).`,
+    });
     res.json({
       ok: true,
       authenticated: true,
@@ -1091,6 +1176,14 @@ app.post('/api/user-auth/verify-email', authTokenLimiter, async (req, res) => {
       userEmail: verified.email,
     });
     res.setHeader('Set-Cookie', buildSessionCookieHeader(req, sessionToken, false));
+    void logActivity({
+      actorRole: 'user',
+      actorId: verified.id,
+      actorIdentifier: verified.email,
+      category: 'AUTH',
+      action: 'USER_EMAIL_VERIFIED',
+      summary: `El usuario verificó su correo electrónico (${verified.email}) mediante enlace.`,
+    });
     res.json({
       ok: true,
       authenticated: true,
@@ -1200,6 +1293,14 @@ app.post('/api/user-auth/reset-password', authTokenLimiter, async (req, res) => 
       userEmail: user.email,
     });
     res.setHeader('Set-Cookie', buildSessionCookieHeader(req, sessionToken, false));
+    void logActivity({
+      actorRole: 'user',
+      actorId: verified.id,
+      actorIdentifier: verified.email,
+      category: 'AUTH',
+      action: 'USER_EMAIL_VERIFIED',
+      summary: `El usuario verificó su correo electrónico (${verified.email}) mediante enlace.`,
+    });
     res.json({
       ok: true,
       authenticated: true,
@@ -1284,6 +1385,12 @@ app.get(
 
     res.setHeader('Content-Type', 'image/png');
     res.setHeader('Content-Disposition', `attachment; filename="${namePart}.png"`);
+    logReqActor(req, {
+      category: 'TICKET',
+      action: 'USER_TICKET_PNG_DOWNLOADED',
+      summary: `Descargó la entrada PNG de "${ticket.event.titulo}" (${ticket.codigo_unico}).`,
+      metadata: { event_slug: ticket.event.slug, codigo_unico: ticket.codigo_unico },
+    });
     res.send(pngBuffer);
   } catch (err) {
     res.status(500).json({ error: err.message || 'Error al descargar la entrada.' });
@@ -1299,6 +1406,12 @@ app.patch(
     try {
       const updated = await updateUserProfile(req.session.userId, {
         displayName: req.body?.displayName ?? '',
+      });
+      logReqActor(req, {
+        category: 'PROFILE',
+        action: 'USER_PROFILE_UPDATED',
+        summary: `Actualizó su nombre visible a "${updated?.display_name || '(vacío)'}".`,
+        metadata: { displayName: updated?.display_name || '' },
       });
       res.json({
         ok: true,
@@ -1323,6 +1436,11 @@ app.post(
         req.body?.currentPassword,
         req.body?.newPassword
       );
+      logReqActor(req, {
+        category: 'AUTH',
+        action: 'USER_PASSWORD_CHANGED',
+        summary: 'El usuario cambió su propia contraseña desde "Mi cuenta y seguridad".',
+      });
       res.json({
         ok: true,
         message: 'Tu contraseña se ha actualizado correctamente.',
@@ -1344,6 +1462,11 @@ app.get('/api/user/export-data', requireAuth, requireUser, async (req, res) => {
       'Content-Disposition',
       `attachment; filename="mis_datos_control_acceso_qr.json"`
     );
+    logReqActor(req, {
+      category: 'PROFILE',
+      action: 'USER_DATA_EXPORTED',
+      summary: 'Exportó una copia de sus datos personales (RGPD Art. 15/20).',
+    });
     res.send(JSON.stringify(payload, null, 2));
   } catch (err) {
     res.status(500).json({ error: err.message || 'Error al exportar tus datos.' });
@@ -1424,6 +1547,67 @@ app.post(
           updateExistingPassword,
           allowManagers: isAdminRole,
         });
+        const createdUserEmails = summary.credentials
+          .filter((c) => c.tipo === 'Usuario' && c.action === 'created')
+          .map((c) => c.identifier);
+        const createdManagerNames = summary.credentials
+          .filter((c) => c.tipo === 'Organizador' && c.action === 'created')
+          .map((c) => c.identifier);
+        logReqActor(req, {
+          category: 'USER_BULK',
+          action: 'USERS_BULK_IMPORTED',
+          summary: `Alta masiva por Excel: ${summary.createdUsers} usuario(s) y ${summary.createdManagers} organizador(es) creados, ${summary.updated} actualizado(s), ${summary.skipped.length} omitido(s), ${summary.errors.length} error(es).`,
+          metadata: {
+            processed: summary.processed,
+            createdUsers: summary.createdUsers,
+            createdManagers: summary.createdManagers,
+            updated: summary.updated,
+            skipped: summary.skipped.length,
+            errors: summary.errors.length,
+            createdUserEmails: createdUserEmails.slice(0, 30),
+            createdManagerNames: createdManagerNames.slice(0, 20),
+          },
+        });
+        for (const c of summary.credentials) {
+          if (c.tipo === 'Usuario') {
+            void logActivity({
+              actorRole: req.session.role,
+              actorId: req.session.role === 'manager' ? req.session.managerId : null,
+              actorIdentifier:
+                req.session.role === 'manager'
+                  ? req.manager?.username || req.session.managerUsername || ''
+                  : req.adminCreds?.username || 'admin',
+              targetType: 'user',
+              targetIdentifier: c.identifier,
+              category: isAdminRole ? 'ADMIN_CHANGE' : 'USER_BULK',
+              action: c.action === 'updated' ? 'USER_UPDATED_BY_BULK_EXCEL' : 'USER_CREATED_BY_BULK_EXCEL',
+              summary:
+                c.action === 'updated'
+                  ? 'Cuenta de usuario actualizada mediante carga masiva Excel (sin incluir contraseña).'
+                  : `Cuenta de usuario creada y verificada mediante Excel por ${
+                      req.session.role === 'manager'
+                        ? `organizador @${req.manager?.username || req.session.managerUsername}`
+                        : 'el administrador'
+                    }.`,
+            });
+          } else if (c.tipo === 'Organizador') {
+            void logActivity({
+              actorRole: 'admin',
+              actorIdentifier: req.adminCreds?.username || 'admin',
+              targetType: 'manager',
+              targetIdentifier: c.identifier,
+              category: 'ADMIN_CHANGE',
+              action:
+                c.action === 'updated'
+                  ? 'MANAGER_UPDATED_BY_BULK_EXCEL'
+                  : 'MANAGER_CREATED_BY_BULK_EXCEL',
+              summary:
+                c.action === 'updated'
+                  ? 'El administrador actualizó esta cuenta de organizador mediante Excel maestro.'
+                  : 'El administrador creó esta cuenta de organizador mediante Excel maestro.',
+            });
+          }
+        }
         res.json({ ok: true, ...summary });
       } catch (err) {
         res.status(400).json({
@@ -1451,6 +1635,14 @@ app.post('/api/admin/users/:id/verify', requireAuth, requireAdmin, async (req, r
       res.status(404).json({ error: 'Usuario asistente no encontrado.' });
       return;
     }
+    logReqActor(req, {
+      targetType: 'user',
+      targetId: verified.id,
+      targetIdentifier: verified.email,
+      category: 'ADMIN_CHANGE',
+      action: 'USER_VERIFIED_BY_ADMIN',
+      summary: `El administrador verificó manualmente el correo de ${verified.email}.`,
+    });
     res.json({
       ok: true,
       user: verified,
@@ -1466,6 +1658,13 @@ app.post('/api/admin/regenerate-user-password', requireAuth, requireAdmin, async
     const email = req.body?.email;
     const customPassword = req.body?.password ?? '';
     const updated = await adminRegenerateUserPassword(email, customPassword);
+    logReqActor(req, {
+      targetType: 'user',
+      targetIdentifier: updated.email,
+      category: 'ADMIN_CHANGE',
+      action: 'USER_PASSWORD_REGENERATED_BY_ADMIN',
+      summary: `El administrador regeneró la contraseña de ${updated.email} directamente en pantalla (sin enviar correo).`,
+    });
     const origin = getAppOrigin(req);
     const shareMessage = [
       'Hola,',
@@ -1494,6 +1693,14 @@ app.post('/api/admin/send-password-reset', requireAuth, requireAdmin, async (req
   try {
     const email = req.body?.email;
     const { user, rawToken } = await createPasswordResetToken(email);
+    logReqActor(req, {
+      targetType: 'user',
+      targetId: user.id,
+      targetIdentifier: user.email,
+      category: 'ADMIN_CHANGE',
+      action: 'USER_PASSWORD_RESET_SENT_BY_ADMIN',
+      summary: `El administrador generó un enlace de restablecimiento de contraseña para ${user.email}.`,
+    });
     const origin = getAppOrigin(req);
     const resetUrl = `${origin}/restablecer?token=${encodeURIComponent(rawToken)}`;
 
@@ -1581,6 +1788,23 @@ app.get('/api/admin/managers', requireAuth, requireAdmin, async (_req, res) => {
 app.post('/api/admin/managers', requireAuth, requireAdmin, async (req, res) => {
   try {
     const manager = await createManager(req.body || {});
+    logReqActor(req, {
+      targetType: 'manager',
+      targetId: manager.id,
+      targetIdentifier: manager.username,
+      category: 'ADMIN_CHANGE',
+      action: 'MANAGER_CREATED_BY_ADMIN',
+      summary: `El administrador creó la cuenta de organizador @${manager.username} (${
+        manager.max_events > 0 ? `límite ${manager.max_events} eventos` : 'eventos ilimitados'
+      }${manager.expires_at ? `, caduca ${manager.expires_at}` : ''}).`,
+      metadata: {
+        display_name: manager.display_name,
+        email: manager.email,
+        max_events: manager.max_events,
+        expires_at: manager.expires_at,
+        must_change_password: manager.must_change_password,
+      },
+    });
     const origin = getAppOrigin(req);
     const initialPass = String(req.body?.password ?? '');
     const welcomeMessage = [
@@ -1621,6 +1845,40 @@ app.patch('/api/admin/managers/:id', requireAuth, requireAdmin, async (req, res)
       return;
     }
     const usernameChanged = updated.username !== previous.username;
+    const changes = [];
+    if (usernameChanged) changes.push(`usuario: @${previous.username} → @${updated.username}`);
+    if (updated.display_name !== previous.display_name)
+      changes.push(`nombre: "${previous.display_name || '—'}" → "${updated.display_name || '—'}"`);
+    if (updated.email !== previous.email)
+      changes.push(`correo: "${previous.email || '—'}" → "${updated.email || '—'}"`);
+    if (updated.max_events !== previous.max_events)
+      changes.push(
+        `límite de eventos: ${previous.max_events || 'ilimitado'} → ${updated.max_events || 'ilimitado'}`
+      );
+    if (updated.expires_at !== previous.expires_at)
+      changes.push(
+        `caducidad: ${previous.expires_at || 'ninguna'} → ${updated.expires_at || 'ninguna'}`
+      );
+    if (updated.active !== previous.active)
+      changes.push(updated.active ? 'estado: Reactivado' : 'estado: Acceso suspendido/revocado');
+
+    if (changes.length > 0) {
+      logReqActor(req, {
+        targetType: 'manager',
+        targetId: updated.id,
+        targetIdentifier: updated.username,
+        category: 'ADMIN_CHANGE',
+        action:
+          updated.active !== previous.active
+            ? updated.active
+              ? 'MANAGER_REACTIVATED_BY_ADMIN'
+              : 'MANAGER_REVOKED_BY_ADMIN'
+            : 'MANAGER_UPDATED_BY_ADMIN',
+        level: updated.active !== previous.active && !updated.active ? 'WARN' : 'INFO',
+        summary: `El administrador modificó la cuenta @${updated.username}: ${changes.join(' · ')}.`,
+        metadata: { changes },
+      });
+    }
     const origin = getAppOrigin(req);
     const noticeMessage = usernameChanged
       ? [
@@ -1648,6 +1906,17 @@ app.post('/api/admin/managers/:id/reset-password', requireAuth, requireAdmin, as
       res.status(404).json({ error: 'Gestor no encontrado.' });
       return;
     }
+    logReqActor(req, {
+      targetType: 'manager',
+      targetId: updated.id,
+      targetIdentifier: updated.username,
+      category: 'ADMIN_CHANGE',
+      action: 'MANAGER_PASSWORD_RESET_BY_ADMIN',
+      summary: `El administrador restableció la contraseña de @${updated.username} (${
+        mustChange ? 'con cambio obligatorio al entrar' : 'sin cambio obligatorio'
+      }).`,
+      metadata: { must_change_password: mustChange },
+    });
     const origin = getAppOrigin(req);
     const welcomeMessage = [
       `Hola ${updated.display_name || updated.username},`,
@@ -1669,14 +1938,102 @@ app.post('/api/admin/managers/:id/reset-password', requireAuth, requireAdmin, as
 
 app.delete('/api/admin/managers/:id', requireAuth, requireAdmin, async (req, res) => {
   try {
+    const existing = await findManagerById(req.params.id);
     const deleted = await deleteManager(req.params.id);
     if (!deleted) {
       res.status(404).json({ error: 'Gestor no encontrado.' });
       return;
     }
+    if (existing) {
+      logReqActor(req, {
+        targetType: 'manager',
+        targetId: existing.id,
+        targetIdentifier: existing.username,
+        category: 'ADMIN_CHANGE',
+        action: 'MANAGER_DELETED_BY_ADMIN',
+        level: 'WARN',
+        summary: `El administrador eliminó la cuenta de organizador @${existing.username}.`,
+      });
+    }
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message || 'No se pudo eliminar el gestor.' });
+  }
+});
+
+// --- REPORTES DE ACTIVIDAD PARA ADMINISTRADOR MAESTRO (ORGANIZADORES Y USUARIOS BÁSICOS) ---
+
+app.get('/api/admin/managers/:id/report', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const report = await getManagerActivityReport(req.params.id);
+    if (!report) {
+      res.status(404).json({ error: 'Organizador no encontrado.' });
+      return;
+    }
+    res.json({ ok: true, report });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'No se pudo generar el reporte del organizador.' });
+  }
+});
+
+app.get('/api/admin/managers/:id/report/export', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const report = await getManagerActivityReport(req.params.id);
+    if (!report) {
+      res.status(404).json({ error: 'Organizador no encontrado.' });
+      return;
+    }
+    const buffer = await buildManagerReportExcelBuffer(report);
+    const safeUser = sanitizeFilenamePart(report.subject.username) || `organizador_${report.subject.id}`;
+    const dateTag = new Date().toISOString().slice(0, 10);
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="reporte_organizador_${safeUser}_${dateTag}.xlsx"`
+    );
+    res.send(buffer);
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'No se pudo exportar el reporte en Excel.' });
+  }
+});
+
+app.get('/api/admin/users/:id/report', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const report = await getUserActivityReport(req.params.id);
+    if (!report) {
+      res.status(404).json({ error: 'Usuario asistente no encontrado.' });
+      return;
+    }
+    res.json({ ok: true, report });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'No se pudo generar el reporte del usuario.' });
+  }
+});
+
+app.get('/api/admin/users/:id/report/export', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const report = await getUserActivityReport(req.params.id);
+    if (!report) {
+      res.status(404).json({ error: 'Usuario asistente no encontrado.' });
+      return;
+    }
+    const buffer = await buildUserReportExcelBuffer(report);
+    const safeEmail = sanitizeFilenamePart(report.subject.email) || `usuario_${report.subject.id}`;
+    const dateTag = new Date().toISOString().slice(0, 10);
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="reporte_usuario_${safeEmail}_${dateTag}.xlsx"`
+    );
+    res.send(buffer);
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'No se pudo exportar el reporte del usuario.' });
   }
 });
 
@@ -1700,6 +2057,11 @@ app.post('/api/manager/change-password', requireAuth, async (req, res) => {
       tokenVersion: updated.token_version,
     });
     res.setHeader('Set-Cookie', buildSessionCookieHeader(req, newToken, false));
+    logReqActor(req, {
+      category: 'AUTH',
+      action: 'MANAGER_PASSWORD_CHANGED',
+      summary: `El organizador @${updated.username} cambió su propia contraseña.`,
+    });
     res.json({ ok: true, manager: updated });
   } catch (err) {
     res.status(400).json({ error: err.message || 'No se pudo cambiar la contraseña.' });
@@ -1723,6 +2085,11 @@ app.post('/api/manager/logo', requireAuth, (req, res) => {
     try {
       const dataUrl = convertLogoFileToDataUrl(req.file);
       const updated = await setManagerLogo(req.session.managerId, dataUrl);
+      logReqActor(req, {
+        category: 'PROFILE',
+        action: 'MANAGER_LOGO_UPDATED',
+        summary: 'Actualizó su logotipo de marca blanca.',
+      });
       res.json({ ok: true, logoUrl: dataUrl, hasCustomLogo: true, manager: updated });
     } catch (err) {
       res.status(400).json({ error: err.message || 'No se pudo guardar el logo.' });
@@ -1737,6 +2104,11 @@ app.delete('/api/manager/logo', requireAuth, async (req, res) => {
       return;
     }
     const updated = await setManagerLogo(req.session.managerId, '');
+    logReqActor(req, {
+      category: 'PROFILE',
+      action: 'MANAGER_LOGO_RESET',
+      summary: 'Restauró el logotipo oficial por defecto.',
+    });
     const globalLogo = await getGlobalBrandLogo();
     res.json({
       ok: true,
@@ -1855,6 +2227,23 @@ app.post(
   try {
     const ownerId = req.session.role === 'manager' ? req.session.managerId : null;
     const event = await createEvent(req.body || {}, ownerId);
+    logReqActor(req, {
+      targetType: 'event',
+      targetId: event.id,
+      targetIdentifier: event.slug,
+      category: 'EVENT',
+      action: 'EVENT_CREATED',
+      summary: `Creó el evento "${event.titulo}" (${
+        event.code_format === 'barcode' ? 'Código de barras' : 'Código QR'
+      }${event.fecha ? ` · ${event.fecha}` : ''}).`,
+      metadata: {
+        slug: event.slug,
+        titulo: event.titulo,
+        code_format: event.code_format,
+        fecha: event.fecha,
+        ubicacion: event.ubicacion,
+      },
+    });
     res.status(201).json({ ok: true, event });
   } catch (err) {
     res.status(400).json({ error: err.message || 'Error al crear el evento.' });
@@ -1887,6 +2276,19 @@ app.put(
       payload.access_password = req.body.access_password;
     }
     const updated = await updateEventBySlug(req.event.slug, payload);
+    logReqActor(req, {
+      targetType: 'event',
+      targetId: updated.id,
+      targetIdentifier: updated.slug,
+      category: 'EVENT',
+      action: 'EVENT_SETTINGS_UPDATED',
+      summary: `Actualizó la configuración del evento "${updated.titulo}".`,
+      metadata: {
+        slug: updated.slug,
+        code_format: updated.code_format,
+        anti_passback_minutes: updated.anti_passback_minutes,
+      },
+    });
     res.json({ ok: true, event: updated });
   } catch (err) {
     res.status(400).json({ error: err.message || 'Error al actualizar el evento.' });
@@ -1900,10 +2302,33 @@ app.patch(
   resolveEventMiddleware,
   async (req, res) => {
     try {
-      const updated = await reassignEventOwner(req.event.slug, req.body?.owner_manager_id ?? null);
+      const previousOwnerId = req.event.owner_manager_id ?? null;
+      const newOwnerId = req.body?.owner_manager_id ?? null;
+      const updated = await reassignEventOwner(req.event.slug, newOwnerId);
       if (!updated) {
         res.status(404).json({ error: 'Evento no encontrado.' });
         return;
+      }
+      if (previousOwnerId && previousOwnerId !== updated.owner_manager_id) {
+        logReqActor(req, {
+          targetType: 'manager',
+          targetId: previousOwnerId,
+          category: 'ADMIN_CHANGE',
+          action: 'EVENT_REASSIGNED_BY_ADMIN',
+          summary: `El administrador transfirió el evento "${updated.titulo}" fuera de esta cuenta hacia @${updated.organizer_username}.`,
+          metadata: { slug: updated.slug, new_owner: updated.organizer_username },
+        });
+      }
+      if (updated.owner_manager_id && updated.owner_manager_id !== previousOwnerId) {
+        logReqActor(req, {
+          targetType: 'manager',
+          targetId: updated.owner_manager_id,
+          targetIdentifier: updated.organizer_username,
+          category: 'ADMIN_CHANGE',
+          action: 'EVENT_REASSIGNED_BY_ADMIN',
+          summary: `El administrador asignó el evento "${updated.titulo}" a esta cuenta (@${updated.organizer_username}).`,
+          metadata: { slug: updated.slug },
+        });
       }
       res.json({ ok: true, event: updated });
     } catch (err) {
@@ -1921,6 +2346,16 @@ app.delete(
   async (req, res) => {
     try {
       await deleteEventBySlug(req.event.slug);
+      logReqActor(req, {
+        targetType: 'event',
+        targetId: req.event.id,
+        targetIdentifier: req.event.slug,
+        category: 'EVENT',
+        action: 'EVENT_DELETED',
+        level: 'WARN',
+        summary: `Eliminó el evento "${req.event.titulo}" (${req.event.slug}).`,
+        metadata: { slug: req.event.slug, titulo: req.event.titulo },
+      });
       res.json({ ok: true });
     } catch (err) {
       res.status(500).json({ error: err.message || 'Error al eliminar el evento.' });
@@ -1949,6 +2384,19 @@ app.post(
   async (req, res) => {
   try {
     const result = await createAttendee(req.event.id, req.body || {});
+    logReqActor(req, {
+      targetType: 'event',
+      targetId: req.event.id,
+      targetIdentifier: req.event.slug,
+      category: 'ATTENDEE',
+      action: 'ATTENDEE_CREATED',
+      summary: `Creó ${result.createdCount || 1} entrada(s) manual(es) para "${result.attendee.nombre} ${result.attendee.apellidos}" en "${req.event.titulo}".`,
+      metadata: {
+        slug: req.event.slug,
+        createdCount: result.createdCount || 1,
+        tipo_entrada: result.attendee.tipo_entrada,
+      },
+    });
     res.status(201).json({ ok: true, ...result });
   } catch (err) {
     res.status(400).json({ error: err.message || 'Error al añadir el asistente.' });
@@ -1976,6 +2424,20 @@ app.post(
       const mode = req.body?.mode === 'replace' ? 'replace' : 'merge';
       const rows = await parseExcelBuffer(req.file.buffer);
       const summary = await importAttendees(req.event.id, rows, mode);
+      logReqActor(req, {
+        targetType: 'event',
+        targetId: req.event.id,
+        targetIdentifier: req.event.slug,
+        category: 'ATTENDEE',
+        action: 'ATTENDEES_EXCEL_IMPORTED',
+        summary: `Importó Excel de asistentes en "${req.event.titulo}" (modo ${mode}): ${summary.inserted} nueva(s), ${summary.updated} actualizada(s).`,
+        metadata: {
+          slug: req.event.slug,
+          mode,
+          inserted: summary.inserted,
+          updated: summary.updated,
+        },
+      });
       res.json({
         ok: true,
         ...summary,
@@ -2018,6 +2480,16 @@ app.delete(
   async (req, res) => {
   try {
     const result = await clearAllAttendees(req.event.id);
+    logReqActor(req, {
+      targetType: 'event',
+      targetId: req.event.id,
+      targetIdentifier: req.event.slug,
+      category: 'ATTENDEE',
+      action: 'ATTENDEES_CLEARED',
+      level: 'WARN',
+      summary: `Limpió toda la lista de asistentes del evento "${req.event.titulo}".`,
+      metadata: { slug: req.event.slug },
+    });
     res.json({ ok: true, ...result });
   } catch (err) {
     res.status(500).json({ error: err.message || 'Error al limpiar la lista.' });
@@ -2056,6 +2528,21 @@ app.patch(
         res.status(404).json({ error: 'Asistente no encontrado.' });
         return;
       }
+      logReqActor(req, {
+        targetType: 'event',
+        targetId: req.event.id,
+        targetIdentifier: req.event.slug,
+        category: 'SCAN',
+        action: result.attendee.ha_entrado === 'NO' ? 'ATTENDEE_CHECKIN_UNDONE' : 'ATTENDEE_MANUAL_CHECKIN',
+        summary: `${
+          result.attendee.ha_entrado === 'NO' ? 'Deshizo el acceso' : 'Marcó acceso manual'
+        } de ${result.attendee.nombre} ${result.attendee.apellidos} (${result.attendee.codigo_unico}) en "${req.event.titulo}".`,
+        metadata: {
+          slug: req.event.slug,
+          codigo_unico: result.attendee.codigo_unico,
+          ha_entrado: result.attendee.ha_entrado,
+        },
+      });
       res.json({ ok: true, ...result });
     } catch (err) {
       res.status(500).json({ error: err.message || 'Error al cambiar el estado.' });
@@ -2077,6 +2564,16 @@ app.patch(
         res.status(404).json({ error: 'Asistente no encontrado.' });
         return;
       }
+      logReqActor(req, {
+        targetType: 'event',
+        targetId: req.event.id,
+        targetIdentifier: req.event.slug,
+        category: 'SECURITY',
+        action: revoked ? 'ATTENDEE_REVOKED' : 'ATTENDEE_RESTORED',
+        level: revoked ? 'WARN' : 'INFO',
+        summary: `${revoked ? 'Anuló' : 'Restauró'} la entrada ${result.attendee.codigo_unico} (${result.attendee.nombre} ${result.attendee.apellidos}) en "${req.event.titulo}"${reason ? ` · Motivo: ${reason}` : ''}.`,
+        metadata: { slug: req.event.slug, codigo_unico: result.attendee.codigo_unico },
+      });
       res.json({ ok: true, ...result });
     } catch (err) {
       res.status(400).json({ error: err.message || 'No se pudo actualizar la anulación.' });

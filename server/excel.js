@@ -545,3 +545,185 @@ export async function parseMasterUsersExcelBuffer(buffer) {
 
   return rows;
 }
+
+function styleReportHeader(sheet) {
+  const row = sheet.getRow(1);
+  row.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
+  row.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF003DA5' } };
+  row.alignment = { vertical: 'middle', horizontal: 'left' };
+  row.height = 24;
+}
+
+function appendTimelineSheet(workbook, sheetName, items) {
+  const sheet = workbook.addWorksheet(sheetName);
+  sheet.columns = [
+    { header: 'Fecha_UTC', key: 'created_at', width: 22 },
+    { header: 'Nivel', key: 'level', width: 10 },
+    { header: 'Categoría', key: 'category', width: 16 },
+    { header: 'Acción', key: 'action', width: 28 },
+    { header: 'Actor', key: 'actor', width: 24 },
+    { header: 'Descripción', key: 'summary', width: 64 },
+    { header: 'Detalles', key: 'details', width: 44 },
+  ];
+  styleReportHeader(sheet);
+
+  for (const item of items) {
+    const detailsText =
+      item.metadata && Object.keys(item.metadata).length > 0
+        ? JSON.stringify(item.metadata)
+        : '';
+    sheet.addRow({
+      created_at: sanitizeExcelCellValue(item.created_at),
+      level: sanitizeExcelCellValue(item.level),
+      category: sanitizeExcelCellValue(item.category),
+      action: sanitizeExcelCellValue(item.action),
+      actor: sanitizeExcelCellValue(
+        item.actor_identifier
+          ? `${item.actor_role} (${item.actor_identifier})`
+          : item.actor_role
+      ),
+      summary: sanitizeExcelCellValue(item.summary),
+      details: sanitizeExcelCellValue(detailsText),
+    });
+  }
+  sheet.autoFilter = 'A1:G1';
+}
+
+export async function buildManagerReportExcelBuffer(report) {
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'Control de Acceso QR';
+  workbook.created = new Date();
+
+  const summarySheet = workbook.addWorksheet('Resumen');
+  summarySheet.columns = [
+    { header: 'Campo', key: 'field', width: 32 },
+    { header: 'Valor', key: 'value', width: 52 },
+  ];
+  styleReportHeader(summarySheet);
+
+  const s = report.subject;
+  const c = report.summary;
+  summarySheet.addRows([
+    { field: 'Tipo de reporte', value: 'Actividad de Organizador (sin contraseñas)' },
+    { field: 'Generado en (UTC)', value: report.generatedAt },
+    { field: 'Usuario', value: sanitizeExcelCellValue(`@${s.username}`) },
+    { field: 'Nombre / Organización', value: sanitizeExcelCellValue(s.display_name || '—') },
+    { field: 'Correo de contacto', value: sanitizeExcelCellValue(s.email || '—') },
+    {
+      field: 'Estado actual',
+      value: !s.active ? 'Desactivado / Suspendido' : s.is_expired ? 'Caducado' : 'Activo',
+    },
+    { field: 'Límite de eventos', value: s.max_events > 0 ? String(s.max_events) : 'Ilimitado' },
+    { field: 'Fecha de caducidad', value: s.expires_at || 'Sin caducidad' },
+    { field: 'Fecha de alta', value: s.created_at },
+    { field: 'Eventos actuales', value: String(c.eventsCount) },
+    { field: 'Total entradas en sus eventos', value: String(c.totalAttendeesAcrossEvents) },
+    { field: 'Total accesos validados', value: String(c.totalEnteredAcrossEvents) },
+    { field: 'Usuarios creados por Excel', value: String(c.bulkUsersCreatedCount) },
+    { field: 'Total movimientos registrados', value: String(c.totalActivities) },
+    { field: 'Cambios hechos por el administrador', value: String(c.adminChangesCount) },
+    { field: 'Errores registrados en la app', value: String(c.errorsCount) },
+  ]);
+
+  appendTimelineSheet(workbook, 'Movimientos', report.timeline);
+  appendTimelineSheet(workbook, 'Cambios_Admin', report.adminChanges);
+  appendTimelineSheet(workbook, 'Errores_App', report.errors);
+
+  const eventsSheet = workbook.addWorksheet('Eventos');
+  eventsSheet.columns = [
+    { header: 'Título', key: 'titulo', width: 32 },
+    { header: 'Slug', key: 'slug', width: 24 },
+    { header: 'Fecha', key: 'fecha', width: 20 },
+    { header: 'Ubicación', key: 'ubicacion', width: 28 },
+    { header: 'Formato', key: 'code_format', width: 14 },
+    { header: 'Entradas', key: 'total_attendees', width: 12 },
+    { header: 'Han entrado', key: 'entered_count', width: 14 },
+    { header: 'Anuladas', key: 'revoked_count', width: 12 },
+    { header: 'Creado en', key: 'created_at', width: 22 },
+  ];
+  styleReportHeader(eventsSheet);
+  for (const ev of report.events) {
+    eventsSheet.addRow({
+      titulo: sanitizeExcelCellValue(ev.titulo),
+      slug: sanitizeExcelCellValue(ev.slug),
+      fecha: sanitizeExcelCellValue(ev.fecha || ev.event_date),
+      ubicacion: sanitizeExcelCellValue(ev.ubicacion),
+      code_format: ev.code_format === 'barcode' ? 'Código de barras' : 'Código QR',
+      total_attendees: ev.total_attendees,
+      entered_count: ev.entered_count,
+      revoked_count: ev.revoked_count,
+      created_at: sanitizeExcelCellValue(ev.created_at),
+    });
+  }
+  eventsSheet.autoFilter = 'A1:I1';
+
+  const arrayBuffer = await workbook.xlsx.writeBuffer();
+  return Buffer.from(arrayBuffer);
+}
+
+export async function buildUserReportExcelBuffer(report) {
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'Control de Acceso QR';
+  workbook.created = new Date();
+
+  const summarySheet = workbook.addWorksheet('Resumen');
+  summarySheet.columns = [
+    { header: 'Campo', key: 'field', width: 34 },
+    { header: 'Valor', key: 'value', width: 52 },
+  ];
+  styleReportHeader(summarySheet);
+
+  const s = report.subject;
+  const c = report.summary;
+  summarySheet.addRows([
+    { field: 'Tipo de reporte', value: 'Actividad de Usuario Asistente (sin contraseñas)' },
+    { field: 'Generado en (UTC)', value: report.generatedAt },
+    { field: 'Correo electrónico', value: sanitizeExcelCellValue(s.email) },
+    { field: 'Nombre visible', value: sanitizeExcelCellValue(s.display_name || '—') },
+    { field: 'Correo verificado', value: s.email_verified ? 'SÍ' : 'NO' },
+    { field: 'Fecha de registro', value: sanitizeExcelCellValue(s.created_at) },
+    { field: 'Consentimiento RGPD aceptado', value: sanitizeExcelCellValue(s.privacy_accepted_at || '—') },
+    { field: 'Versión textos legales', value: sanitizeExcelCellValue(s.consent_version || '—') },
+    { field: 'Total entradas asociadas', value: String(c.totalTickets) },
+    { field: 'Entradas activas', value: String(c.activeTickets) },
+    { field: 'Entradas usadas', value: String(c.usedTickets) },
+    { field: 'Entradas expiradas', value: String(c.expiredTickets) },
+    { field: 'Entradas anuladas', value: String(c.revokedTickets) },
+    { field: 'Escaneos en puerta registrados', value: String(c.doorScansCount) },
+    { field: 'Cambios hechos por el administrador', value: String(c.adminChangesCount) },
+    { field: 'Errores registrados en la app', value: String(c.errorsCount) },
+  ]);
+
+  const ticketsSheet = workbook.addWorksheet('Entradas');
+  ticketsSheet.columns = [
+    { header: 'Evento', key: 'event_titulo', width: 30 },
+    { header: 'Fecha', key: 'event_fecha', width: 18 },
+    { header: 'Organizador', key: 'organizer_username', width: 18 },
+    { header: 'Titular', key: 'nombre', width: 24 },
+    { header: 'Modalidad', key: 'tipo_entrada', width: 16 },
+    { header: 'Código', key: 'codigo_unico', width: 16 },
+    { header: 'Estado', key: 'lifecycle_status', width: 14 },
+    { header: 'Hora entrada', key: 'hora_entrada', width: 14 },
+  ];
+  styleReportHeader(ticketsSheet);
+  for (const t of report.tickets) {
+    ticketsSheet.addRow({
+      event_titulo: sanitizeExcelCellValue(t.event_titulo),
+      event_fecha: sanitizeExcelCellValue(t.event_fecha),
+      organizer_username: sanitizeExcelCellValue(t.organizer_username ? `@${t.organizer_username}` : ''),
+      nombre: sanitizeExcelCellValue(t.nombre),
+      tipo_entrada: sanitizeExcelCellValue(t.tipo_entrada),
+      codigo_unico: sanitizeExcelCellValue(t.codigo_unico),
+      lifecycle_status: sanitizeExcelCellValue(t.lifecycle_status),
+      hora_entrada: sanitizeExcelCellValue(t.hora_entrada || ''),
+    });
+  }
+  ticketsSheet.autoFilter = 'A1:H1';
+
+  appendTimelineSheet(workbook, 'Movimientos', report.timeline);
+  appendTimelineSheet(workbook, 'Cambios_Admin', report.adminChanges);
+  appendTimelineSheet(workbook, 'Errores_App', report.errors);
+
+  const arrayBuffer = await workbook.xlsx.writeBuffer();
+  return Buffer.from(arrayBuffer);
+}

@@ -17,6 +17,7 @@ import {
   Hash,
   Pencil,
   X,
+  ClipboardList,
 } from 'lucide-react';
 import type { ManagerAccount } from '../types';
 import {
@@ -26,6 +27,7 @@ import {
   resetManagerAccountPassword,
   updateManagerAccount,
 } from '../api';
+import { ActivityReportModal } from './ActivityReportModal';
 
 function generateTempPassword(): string {
   const chars = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -67,6 +69,7 @@ export const ManagersSection: React.FC<ManagersSectionProps> = ({
   // Acciones por fila
   const [busyId, setBusyId] = useState<number | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ManagerAccount | null>(null);
+  const [reportTarget, setReportTarget] = useState<ManagerAccount | null>(null);
   const [editTarget, setEditTarget] = useState<ManagerAccount | null>(null);
   const [editUsername, setEditUsername] = useState('');
   const [editDisplayName, setEditDisplayName] = useState('');
@@ -517,6 +520,17 @@ export const ManagersSection: React.FC<ManagersSectionProps> = ({
                         <button
                           type="button"
                           disabled={isBusy}
+                          onClick={() => setReportTarget(m)}
+                          title="Ver y exportar reporte completo de movimientos, cambios del admin y errores"
+                          className="inline-flex items-center gap-1 rounded-lg border border-brand-accent/35 bg-brand-soft px-2.5 py-1.5 text-xs font-bold text-brand-accent hover:bg-brand hover:text-on-brand disabled:opacity-50"
+                        >
+                          <ClipboardList className="h-3.5 w-3.5" />
+                          Reporte
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={isBusy}
                           onClick={() => openEditUserModal(m)}
                           title="Editar usuario, límite de eventos y caducidad (solo administrador)"
                           className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs font-bold text-ink hover:bg-brand-soft disabled:opacity-50"
@@ -704,6 +718,17 @@ export const ManagersSection: React.FC<ManagersSectionProps> = ({
             </form>
           </div>
         </div>
+      )}
+
+      {reportTarget && (
+        <ActivityReportModal
+          kind="manager"
+          targetId={reportTarget.id}
+          targetLabel={`@${reportTarget.username}${
+            reportTarget.display_name ? ` · ${reportTarget.display_name}` : ''
+          }`}
+          onClose={() => setReportTarget(null)}
+        />
       )}
 
       {deleteTarget && (

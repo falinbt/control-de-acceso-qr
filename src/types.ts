@@ -336,5 +336,110 @@ export interface AdminRegisteredUser {
   tickets_count: number;
 }
 
+export interface ActivityLogItem {
+  id: number;
+  actor_role: string;
+  actor_id: number | null;
+  actor_identifier: string;
+  target_type: string;
+  target_id: number | null;
+  target_identifier: string;
+  category: string;
+  action: string;
+  level: 'INFO' | 'WARN' | 'ERROR' | string;
+  summary: string;
+  metadata: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface ManagerActivityReport {
+  kind: 'manager';
+  generatedAt: string;
+  subject: {
+    id: number;
+    username: string;
+    display_name: string;
+    email: string;
+    active: boolean;
+    is_expired: boolean;
+    max_events: number;
+    expires_at: string;
+    must_change_password: boolean;
+    created_at: string;
+  };
+  summary: {
+    eventsCount: number;
+    totalAttendeesAcrossEvents: number;
+    totalEnteredAcrossEvents: number;
+    totalActivities: number;
+    adminChangesCount: number;
+    errorsCount: number;
+    bulkUsersCreatedCount: number;
+  };
+  events: Array<{
+    id: number;
+    slug: string;
+    titulo: string;
+    fecha: string;
+    event_date: string;
+    ubicacion: string;
+    code_format: CodeFormat;
+    created_at: string;
+    total_attendees: number;
+    entered_count: number;
+    revoked_count: number;
+  }>;
+  adminChanges: ActivityLogItem[];
+  errors: ActivityLogItem[];
+  timeline: ActivityLogItem[];
+}
+
+export interface UserActivityReport {
+  kind: 'user';
+  generatedAt: string;
+  subject: {
+    id: number;
+    email: string;
+    display_name: string;
+    email_verified: boolean;
+    privacy_accepted_at: string;
+    consent_version: string;
+    age_confirmed: boolean;
+    created_at: string;
+  };
+  summary: {
+    totalTickets: number;
+    activeTickets: number;
+    usedTickets: number;
+    expiredTickets: number;
+    revokedTickets: number;
+    totalActivities: number;
+    adminChangesCount: number;
+    errorsCount: number;
+    doorScansCount: number;
+  };
+  tickets: Array<{
+    id: number;
+    event_titulo: string;
+    event_slug: string;
+    event_fecha: string;
+    event_ubicacion: string;
+    organizer_username: string;
+    nombre: string;
+    tipo_entrada: string;
+    codigo_unico: string;
+    ha_entrado: 'SÍ' | 'NO';
+    hora_entrada: string;
+    revoked: boolean;
+    revoked_reason: string;
+    lifecycle_status: 'ACTIVE' | 'USED' | 'EXPIRED' | 'REVOKED';
+  }>;
+  adminChanges: ActivityLogItem[];
+  errors: ActivityLogItem[];
+  timeline: ActivityLogItem[];
+}
+
+export type ActivityReport = ManagerActivityReport | UserActivityReport;
+
 export type TabId = 'gestion' | 'imprimir' | 'escaner';
 export type StatusFilter = 'all' | 'pending' | 'entered';

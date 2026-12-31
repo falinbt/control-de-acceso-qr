@@ -32,6 +32,7 @@ import {
   Barcode,
   FileSpreadsheet,
   Upload,
+  ClipboardList,
 } from 'lucide-react';
 import type {
   AdminRegisteredUser,
@@ -71,6 +72,7 @@ import { BlacklistSection } from './BlacklistSection';
 import { ChangePasswordModal } from './ChangePasswordModal';
 import { AdminCredentialsModal } from './AdminCredentialsModal';
 import { StandbyModal } from './StandbyModal';
+import { ActivityReportModal } from './ActivityReportModal';
 import { ThemeToggle } from './ThemeToggle';
 import { LegalFooter } from './LegalFooter';
 
@@ -162,6 +164,7 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
   const [usersSearch, setUsersSearch] = useState('');
   const [loadingUsers, setLoadingUsers] = useState(false);
   const [busyUserId, setBusyUserId] = useState<number | null>(null);
+  const [userReportTarget, setUserReportTarget] = useState<AdminRegisteredUser | null>(null);
 
   // Reasignación de propietario de un evento (solo admin)
   const [managersList, setManagersList] = useState<ManagerAccount[]>([]);
@@ -1571,6 +1574,16 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                                 <button
                                   type="button"
                                   disabled={isBusy}
+                                  onClick={() => setUserReportTarget(u)}
+                                  title="Ver y exportar reporte completo de actividad, entradas y cambios"
+                                  className="inline-flex items-center gap-1 rounded-lg border border-brand-accent/35 bg-brand-soft px-2.5 py-1.5 font-bold text-brand-accent hover:bg-brand hover:text-on-brand disabled:opacity-50"
+                                >
+                                  <ClipboardList className="h-3.5 w-3.5" />
+                                  Reporte
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
                                   onClick={() => void handleQuickRegenerateForUser(u)}
                                   title="Generar contraseña nueva automáticamente sin enviar correo"
                                   className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 font-bold text-ink hover:bg-brand-soft disabled:opacity-50"
@@ -2019,6 +2032,14 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {userReportTarget && (
+        <ActivityReportModal
+          kind="user"
+          targetId={userReportTarget.id}
+          targetLabel={userReportTarget.email}
+          onClose={() => setUserReportTarget(null)}
+        />
       )}
     </div>
   );

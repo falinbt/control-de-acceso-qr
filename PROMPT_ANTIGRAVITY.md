@@ -90,6 +90,7 @@ Una vez responda a las preguntas anteriores, construye la aplicación siguiendo 
   - Gestión de Organizadores: crear, editar usuario/límite de eventos/caducidad sin eliminar, revocar/reactivar al instante (`token_version`), restablecer clave y botón **"Copiar mensaje de bienvenida"**.
   - Reasignar el propietario de cualquier evento.
   - Directorio buscable de usuarios asistentes: verificar cuentas en 1 clic y **regenerar contraseñas directamente en pantalla** sin enviar correos (más opción opcional de enlace/correo SMTP).
+  - **Reportes de actividad (para organizadores y usuarios básicos):** visor y exportación en **Excel (.xlsx)** de todos sus movimientos (eventos creados, usuarios creados por Excel **sin contraseñas**, entradas, escaneos en puerta, **errores devueltos por la app** y **todos los cambios realizados por el administrador** sobre su cuenta).
   - **Modo Standby (Pausa temporal):** activar/desactivar mantenimiento con mensaje personalizado, interruptores independientes por módulo (portal usuarios, registro, panel organizadores, escáner, impresión, restablecimientos) y lista de usuarios/organizadores excluidos del bloqueo (el admin principal nunca se bloquea).
 
 #### C. Interior del Evento (3 pestañas principales + botón "Cambiar de evento" con confirmación)

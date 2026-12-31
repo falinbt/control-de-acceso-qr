@@ -223,6 +223,7 @@ Si entras con la cuenta de **Administrador principal**, en el menú de eventos t
   * **Cambiar el dueño de un evento** si quieres pasárselo a otro organizador.
 * **📥 Alta masiva de usuarios por Excel (Plantilla Maestra):** descarga la plantilla de Excel especial de usuarios, escribe una lista con usuarios y contraseñas (tanto asistentes normales como organizadores) y súbela para crear todas las cuentas de una sola vez.
 * **👤 Usuarios registrados:** busca a cualquier asistente, verifica su cuenta en 1 clic si no le llegó el correo, o **regenérale una contraseña nueva en pantalla** (sin enviar correos) para dársela directamente.
+* **📋 Reportes de actividad (organizadores y usuarios básicos):** desde cualquier organizador o usuario registrado puedes abrir y descargar en **Excel (.xlsx)** un reporte completo de todos sus movimientos (eventos creados, usuarios registrados por Excel **sin contraseñas**, entradas, escaneos en puerta, **errores que les haya dado la app** y **todos los cambios que haya hecho el administrador** sobre su cuenta).
 * **⏸️ Modo Standby (Pausa temporal):** si vas a hacer cambios o pruebas en la web, activa el Modo Standby, escribe un mensaje explicativo, marca con casillas **qué funciones quieres pausar y cuáles dejar activas**, y añade si quieres a las personas (organizadores o usuarios) que **sí podrán seguir entrando** mientras tanto. Tú como administrador principal nunca te quedas bloqueado.
 
 ---

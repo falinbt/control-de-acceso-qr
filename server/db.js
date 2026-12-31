@@ -636,6 +636,27 @@ export async function ensureSchema() {
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
           )`,
           `CREATE INDEX IF NOT EXISTS idx_capacity_alerts_event ON capacity_alerts_log (event_id)`,
+
+          `CREATE TABLE IF NOT EXISTS activity_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            actor_role TEXT NOT NULL DEFAULT 'system',
+            actor_id INTEGER,
+            actor_identifier TEXT NOT NULL DEFAULT '',
+            target_type TEXT NOT NULL DEFAULT '',
+            target_id INTEGER,
+            target_identifier TEXT NOT NULL DEFAULT '',
+            category TEXT NOT NULL DEFAULT 'ACTION',
+            action TEXT NOT NULL,
+            level TEXT NOT NULL DEFAULT 'INFO',
+            summary TEXT NOT NULL,
+            metadata TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+          )`,
+          `CREATE INDEX IF NOT EXISTS idx_activity_actor ON activity_logs (actor_role, actor_id, created_at DESC)`,
+          `CREATE INDEX IF NOT EXISTS idx_activity_actor_str ON activity_logs (actor_identifier, created_at DESC)`,
+          `CREATE INDEX IF NOT EXISTS idx_activity_target ON activity_logs (target_type, target_id, created_at DESC)`,
+          `CREATE INDEX IF NOT EXISTS idx_activity_target_str ON activity_logs (target_identifier, created_at DESC)`,
+          `CREATE INDEX IF NOT EXISTS idx_activity_created ON activity_logs (created_at DESC)`,
         ],
         'write'
       );
@@ -4477,5 +4498,347 @@ export async function getUserSingleTicket(rawEmail, attendeeId) {
         globalLogo ||
         '',
     },
+  };
+}
+
+// --- REGISTRO DE ACTIVIDAD, ERRORES Y REPORTES (ORGANIZADORES Y USUARIOS BÁSICOS) ---
+
+const SENSITIVE_META_KEY_RE = /pass|pwd|clave|secret|token|hash|cookie|auth|credential/i;
+
+function sanitizeActivityMetadata(raw, depth = 0) {
+  if (depth > 3 || raw === null || raw === undefined) return undefined;
+  if (typeof raw === 'string') return raw.slice(0, 300);
+  if (typeof raw === 'number' || typeof raw === 'boolean') return raw;
+  if (Array.isArray(raw)) {
+    return raw.slice(0, 40).map((item) => sanitizeActivityMetadata(item, depth + 1));
+  }
+  if (typeof raw === 'object') {
+    const clean = {};
+    for (const [k, v] of Object.entries(raw)) {
+      if (SENSITIVE_META_KEY_RE.test(k)) continue;
+      const sanitizedVal = sanitizeActivityMetadata(v, depth + 1);
+      if (sanitizedVal !== undefined) clean[k] = sanitizedVal;
+    }
+    return clean;
+  }
+  return undefined;
+}
+
+export async function logActivity({
+  actorRole = 'system',
+  actorId = null,
+  actorIdentifier = '',
+  targetType = '',
+  targetId = null,
+  targetIdentifier = '',
+  category = 'ACTION',
+  action = 'UNKNOWN',
+  level = 'INFO',
+  summary = '',
+  metadata = {},
+} = {}) {
+  try {
+    await ensureSchema();
+    const db = getDb();
+    const cleanMeta = sanitizeActivityMetadata(metadata) || {};
+    const cleanSummary = String(summary || action).slice(0, 500);
+    const normActorId = Number.isInteger(Number(actorId)) && actorId !== null ? Number(actorId) : null;
+    const normTargetId =
+      Number.isInteger(Number(targetId)) && targetId !== null ? Number(targetId) : null;
+
+    await db.execute({
+      sql: `INSERT INTO activity_logs (
+              actor_role, actor_id, actor_identifier,
+              target_type, target_id, target_identifier,
+              category, action, level, summary, metadata
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      args: [
+        String(actorRole || 'system').slice(0, 32),
+        normActorId,
+        String(actorIdentifier || '').trim().toLowerCase().slice(0, 160),
+        String(targetType || '').slice(0, 32),
+        normTargetId,
+        String(targetIdentifier || '').trim().toLowerCase().slice(0, 160),
+        String(category || 'ACTION').toUpperCase().slice(0, 32),
+        String(action || 'UNKNOWN').toUpperCase().slice(0, 64),
+        ['INFO', 'WARN', 'ERROR'].includes(String(level || '').toUpperCase())
+          ? String(level).toUpperCase()
+          : 'INFO',
+        cleanSummary,
+        JSON.stringify(cleanMeta),
+      ],
+    });
+  } catch {
+    // El registro de auditoría nunca debe interrumpir la operación principal
+  }
+}
+
+function mapActivityLogRow(row) {
+  let metadata = {};
+  try {
+    metadata = JSON.parse(String(row.metadata ?? '{}')) || {};
+  } catch {
+    metadata = {};
+  }
+  return {
+    id: Number(row.id),
+    actor_role: String(row.actor_role ?? ''),
+    actor_id: row.actor_id !== null && row.actor_id !== undefined ? Number(row.actor_id) : null,
+    actor_identifier: String(row.actor_identifier ?? ''),
+    target_type: String(row.target_type ?? ''),
+    target_id: row.target_id !== null && row.target_id !== undefined ? Number(row.target_id) : null,
+    target_identifier: String(row.target_identifier ?? ''),
+    category: String(row.category ?? 'ACTION'),
+    action: String(row.action ?? ''),
+    level: String(row.level ?? 'INFO'),
+    summary: String(row.summary ?? ''),
+    metadata,
+    created_at: String(row.created_at ?? ''),
+  };
+}
+
+export async function getManagerActivityReport(managerId) {
+  await ensureSchema();
+  const db = getDb();
+  const mid = Number(managerId);
+  if (!Number.isInteger(mid)) return null;
+
+  const manager = await findManagerById(mid);
+  if (!manager) return null;
+
+  const unameLower = String(manager.username || '').trim().toLowerCase();
+
+  const [eventsRes, logsRes] = await Promise.all([
+    db.execute({
+      sql: `
+        SELECT
+          e.id, e.slug, e.titulo, e.fecha, e.event_date, e.ubicacion, e.code_format, e.created_at,
+          COUNT(a.id) AS total_attendees,
+          SUM(CASE WHEN UPPER(TRIM(COALESCE(a.ha_entrado, ''))) IN ('SÍ','SI') THEN 1 ELSE 0 END) AS entered_count,
+          SUM(CASE WHEN COALESCE(a.revoked, 0) = 1 THEN 1 ELSE 0 END) AS revoked_count
+        FROM events e
+        LEFT JOIN attendees a ON a.event_id = e.id
+        WHERE e.owner_manager_id = ?
+        GROUP BY e.id
+        ORDER BY e.created_at DESC, e.id DESC
+      `,
+      args: [mid],
+    }),
+    db.execute({
+      sql: `
+        SELECT *
+        FROM activity_logs
+        WHERE (actor_role = 'manager' AND (actor_id = ? OR LOWER(actor_identifier) = ?))
+           OR (target_type = 'manager' AND (target_id = ? OR LOWER(target_identifier) = ?))
+        ORDER BY id DESC
+        LIMIT 800
+      `,
+      args: [mid, unameLower, mid, unameLower],
+    }),
+  ]);
+
+  const events = eventsRes.rows.map((r) => ({
+    id: Number(r.id),
+    slug: String(r.slug ?? ''),
+    titulo: String(r.titulo ?? ''),
+    fecha: String(r.fecha ?? ''),
+    event_date: String(r.event_date ?? ''),
+    ubicacion: String(r.ubicacion ?? ''),
+    code_format: normalizeCodeFormat(r.code_format),
+    created_at: String(r.created_at ?? ''),
+    total_attendees: Number(r.total_attendees ?? 0),
+    entered_count: Number(r.entered_count ?? 0),
+    revoked_count: Number(r.revoked_count ?? 0),
+  }));
+
+  const timeline = logsRes.rows.map(mapActivityLogRow);
+  const adminChanges = timeline.filter((item) => item.category === 'ADMIN_CHANGE');
+  const errors = timeline.filter((item) => item.category === 'ERROR' || item.level === 'ERROR');
+  const bulkUsersLogs = timeline.filter((item) => item.category === 'USER_BULK');
+  const bulkUsersCreatedCount = bulkUsersLogs.reduce(
+    (acc, item) => acc + Number(item.metadata?.createdUsers || 0),
+    0
+  );
+
+  const totalAttendeesAcrossEvents = events.reduce((acc, e) => acc + e.total_attendees, 0);
+  const totalEnteredAcrossEvents = events.reduce((acc, e) => acc + e.entered_count, 0);
+
+  return {
+    kind: 'manager',
+    generatedAt: new Date().toISOString(),
+    subject: {
+      id: manager.id,
+      username: manager.username,
+      display_name: manager.display_name,
+      email: manager.email,
+      active: manager.active,
+      is_expired: manager.is_expired,
+      max_events: manager.max_events,
+      expires_at: manager.expires_at,
+      must_change_password: manager.must_change_password,
+      created_at: manager.created_at,
+    },
+    summary: {
+      eventsCount: events.length,
+      totalAttendeesAcrossEvents,
+      totalEnteredAcrossEvents,
+      totalActivities: timeline.length,
+      adminChangesCount: adminChanges.length,
+      errorsCount: errors.length,
+      bulkUsersCreatedCount,
+    },
+    events,
+    adminChanges,
+    errors,
+    timeline,
+  };
+}
+
+export async function getUserActivityReport(userId) {
+  await ensureSchema();
+  const db = getDb();
+  const uid = Number(userId);
+  if (!Number.isInteger(uid)) return null;
+
+  const user = await findUserById(uid);
+  if (!user) return null;
+
+  const emailLower = normalizeEmail(user.email);
+
+  const [ticketsData, logsRes, scansRes] = await Promise.all([
+    getUserTicketsByEmail(user.email, true),
+    db.execute({
+      sql: `
+        SELECT *
+        FROM activity_logs
+        WHERE (actor_role = 'user' AND (actor_id = ? OR LOWER(actor_identifier) = ?))
+           OR (target_type = 'user' AND (target_id = ? OR LOWER(target_identifier) = ?))
+        ORDER BY id DESC
+        LIMIT 600
+      `,
+      args: [uid, emailLower, uid, emailLower],
+    }),
+    db.execute({
+      sql: `
+        SELECT
+          s.id, s.event_id, s.codigo_unico, s.action, s.extra_name, s.offline, s.scanned_at_ts, s.created_at,
+          e.titulo AS event_titulo, e.slug AS event_slug,
+          a.nombre AS att_nombre, a.apellidos AS att_apellidos, a.tipo_entrada AS att_tipo
+        FROM scan_logs s
+        INNER JOIN attendees a ON a.id = s.attendee_id
+        INNER JOIN events e ON e.id = s.event_id
+        WHERE LOWER(TRIM(a.email)) = ?
+        ORDER BY s.id DESC
+        LIMIT 200
+      `,
+      args: [emailLower],
+    }),
+  ]);
+
+  const allTickets = [...ticketsData.upcoming, ...ticketsData.expired].map((t) => ({
+    id: t.id,
+    event_titulo: t.event.titulo,
+    event_slug: t.event.slug,
+    event_fecha: t.event.fecha || t.event.resolved_date || '',
+    event_ubicacion: t.event.ubicacion || '',
+    organizer_username: t.event.organizer_username || '',
+    nombre: `${t.nombre} ${t.apellidos}`.trim(),
+    tipo_entrada: t.tipo_entrada,
+    codigo_unico: t.codigo_unico,
+    ha_entrado: t.ha_entrado,
+    hora_entrada: t.hora_entrada,
+    revoked: Boolean(t.revoked),
+    revoked_reason: t.revoked_reason || '',
+    lifecycle_status:
+      t.lifecycle_status ||
+      (t.revoked ? 'REVOKED' : t.ha_entrado === 'SÍ' ? 'USED' : t.is_expired ? 'EXPIRED' : 'ACTIVE'),
+  }));
+
+  const activityItems = logsRes.rows.map(mapActivityLogRow);
+
+  const scanActionLabels = {
+    ALLOWED: 'Acceso validado en puerta',
+    DUPLICATE: 'Intento de acceso duplicado en puerta',
+    ANTI_PASSBACK: 'Intento bloqueado por anti-passback',
+    DENIED_REVOKED: 'Intento de acceso con entrada anulada',
+    DENIED_BLACKLIST: 'Intento de acceso bloqueado por lista negra',
+    DENIED_TIME_WINDOW: 'Intento de acceso fuera de horario permitido',
+    INSPECT: 'Entrada consultada en puerta sin quemar',
+  };
+
+  const scanItems = scansRes.rows.map((r) => {
+    const act = String(r.action || 'SCAN');
+    const isDenied =
+      act.startsWith('DENIED_') || act === 'DUPLICATE' || act === 'ANTI_PASSBACK';
+    const tsIso = r.scanned_at_ts
+      ? new Date(Number(r.scanned_at_ts)).toISOString()
+      : String(r.created_at || '');
+    return {
+      id: -Number(r.id),
+      actor_role: 'event',
+      actor_id: null,
+      actor_identifier: String(r.event_slug || ''),
+      target_type: 'user',
+      target_id: uid,
+      target_identifier: emailLower,
+      category: 'SCAN',
+      action: `DOOR_${act}`,
+      level: isDenied ? 'WARN' : 'INFO',
+      summary: `${scanActionLabels[act] || act}: "${String(r.event_titulo || '')}" · ${String(
+        r.codigo_unico || ''
+      )}${r.extra_name ? ` (${String(r.extra_name)})` : ''}${
+        Number(r.offline) === 1 ? ' [offline]' : ''
+      }`,
+      metadata: {
+        event_titulo: String(r.event_titulo || ''),
+        event_slug: String(r.event_slug || ''),
+        codigo_unico: String(r.codigo_unico || ''),
+        tipo_entrada: String(r.att_tipo || ''),
+      },
+      created_at: tsIso,
+    };
+  });
+
+  const timeline = [...activityItems, ...scanItems].sort((a, b) =>
+    String(b.created_at || '').localeCompare(String(a.created_at || ''))
+  );
+  const adminChanges = activityItems.filter((item) => item.category === 'ADMIN_CHANGE');
+  const errors = activityItems.filter(
+    (item) => item.category === 'ERROR' || item.level === 'ERROR'
+  );
+
+  const activeTickets = allTickets.filter((t) => t.lifecycle_status === 'ACTIVE').length;
+  const usedTickets = allTickets.filter((t) => t.lifecycle_status === 'USED').length;
+  const expiredTickets = allTickets.filter((t) => t.lifecycle_status === 'EXPIRED').length;
+  const revokedTickets = allTickets.filter((t) => t.lifecycle_status === 'REVOKED').length;
+
+  return {
+    kind: 'user',
+    generatedAt: new Date().toISOString(),
+    subject: {
+      id: user.id,
+      email: user.email,
+      display_name: user.display_name,
+      email_verified: user.email_verified,
+      privacy_accepted_at: user.privacy_accepted_at,
+      consent_version: user.consent_version,
+      age_confirmed: user.age_confirmed,
+      created_at: user.created_at,
+    },
+    summary: {
+      totalTickets: allTickets.length,
+      activeTickets,
+      usedTickets,
+      expiredTickets,
+      revokedTickets,
+      totalActivities: timeline.length,
+      adminChangesCount: adminChanges.length,
+      errorsCount: errors.length,
+      doorScansCount: scanItems.length,
+    },
+    tickets: allTickets,
+    adminChanges,
+    errors,
+    timeline,
   };
 }

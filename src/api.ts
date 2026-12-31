@@ -17,6 +17,8 @@ import type {
   StatusFilter,
   Stats,
   AdminRegisteredUser,
+  ManagerActivityReport,
+  UserActivityReport,
   Attendee,
   TagTone,
   TimeWindowRule,
@@ -486,6 +488,30 @@ export async function adminVerifyUserEmail(userId: number): Promise<{
     credentials: 'same-origin',
   });
   return handleJson(res);
+}
+
+export async function fetchManagerReport(
+  managerId: number
+): Promise<{ ok: boolean; report: ManagerActivityReport }> {
+  const res = await fetch(`/api/admin/managers/${managerId}/report`, {
+    credentials: 'same-origin',
+  });
+  return handleJson(res);
+}
+
+export async function fetchUserReport(
+  userId: number
+): Promise<{ ok: boolean; report: UserActivityReport }> {
+  const res = await fetch(`/api/admin/users/${userId}/report`, {
+    credentials: 'same-origin',
+  });
+  return handleJson(res);
+}
+
+export function getActivityReportExportUrl(kind: 'manager' | 'user', id: number): string {
+  return kind === 'manager'
+    ? `/api/admin/managers/${id}/report/export`
+    : `/api/admin/users/${id}/report/export`;
 }
 
 export async function adminRegenerateUserPassword(
