@@ -201,10 +201,11 @@ Tienes **3 formas muy cómodas** de comprobar una entrada:
 
 Cuando un invitado entra con su correo electrónico y contraseña, ve directamente su apartado **Mis Entradas**:
 
-* Sus entradas aparecen separadas en **Próximas / Hoy** y **Pasadas**.
-* Cada tarjeta le indica claramente si está **Pendiente de usar** o si **Ya entró** (con la hora).
-* Al pulsar **Ver código en grande**, el código QR o de barras ocupa toda la pantalla sobre fondo blanco brillante (manteniendo la pantalla encendida) para pasar por la puerta sin problemas.
-* Desde **Privacidad y mi cuenta** puede descargar una copia de sus datos o borrar su cuenta cuando quiera.
+* Arriba aparecen sus **Próximas entradas activas** (con tarjeta destacada de su próximo evento, cuenta atrás, buscador y filtros).
+* Cada entrada activa incluye botones oficiales para **Añadir a Apple Wallet** y **Añadir a Google Wallet** (con caducidad automática al día siguiente del evento), además de **Calendario (.ics)**, **Cómo llegar (Google Maps)**, **Copiar código** y **Descargar PNG**.
+* Al pulsar **Ampliar QR / barras**, el código ocupa toda la pantalla sobre fondo blanco brillante (manteniendo la pantalla encendida) y permite pasar entre varias entradas seguidas con flechas.
+* En cuanto una entrada se escanea en la puerta o pasa la fecha del evento, pasa automáticamente al final de su pantalla en la sección **Entradas usadas y expiradas** (marcada claramente como **USADA** o **EXPIRADA**).
+* Desde la pestaña **Mi cuenta y seguridad** puede editar su nombre, cambiar su contraseña, descargar una copia de sus datos o borrar su cuenta cuando quiera.
 
 ---
 

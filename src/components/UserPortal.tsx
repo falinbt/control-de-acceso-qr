@@ -43,18 +43,21 @@ import {
 import {
   changeUserPassword,
   deleteUserAccount,
+  fetchAppleWalletPass,
+  fetchGoogleWalletPass,
   fetchUserTickets,
   resendUserVerification,
   UnauthorizedError,
   updateUserProfile,
   verifyUserWithTicketCode,
 } from '../api';
-import type { LegalPageId, UserTicket, UserTicketsResponse } from '../types';
+import type { LegalPageId, UserTicket, UserTicketsResponse, WalletPassResponse } from '../types';
 import type { ThemePreference } from '../utils/theme';
 import { generateTicketCodeDataUrl } from '../utils/qr';
 import { BrandLogo, DEFAULT_LOGO_URL } from './BrandLogo';
 import { ThemeToggle } from './ThemeToggle';
 import { LegalFooter } from './LegalFooter';
+import { WalletPassModal } from './WalletPassModal';
 
 interface UserPortalProps {
   userEmail: string;
@@ -67,7 +70,7 @@ interface UserPortalProps {
 }
 
 type PortalTab = 'tickets' | 'account';
-type TicketFilter = 'all' | 'pending' | 'entered' | 'upcoming' | 'expired';
+type TicketFilter = 'all' | 'active' | 'used' | 'expired';
 
 function computeDaysUntil(isoDate: string, todayIso: string): number | null {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate) || !/^\d{4}-\d{2}-\d{2}$/.test(todayIso)) {
@@ -171,6 +174,14 @@ export const UserPortal: React.FC<UserPortalProps> = ({
   const [sharedTicketId, setSharedTicketId] = useState<number | null>(null);
   const [showTips, setShowTips] = useState(false);
 
+  // Apple Wallet y Google Wallet
+  const [walletLoadingKey, setWalletLoadingKey] = useState<string | null>(null);
+  const [walletError, setWalletError] = useState<string | null>(null);
+  const [walletModal, setWalletModal] = useState<{
+    ticket: UserTicket;
+    passData: WalletPassResponse;
+  } | null>(null);
+
   // Buscador y filtros rápidos
   const [searchQuery, setSearchQuery] = useState('');
   const [ticketFilter, setTicketFilter] = useState<TicketFilter>('all');
@@ -257,38 +268,29 @@ export const UserPortal: React.FC<UserPortalProps> = ({
 
   const zoomTicket = zoomIndex >= 0 ? zoomableTickets[zoomIndex] : null;
 
-  // Próximo evento destacado (primera entrada próxima no anulada y pendiente, o la primera próxima no anulada)
+  // Próximo evento destacado (primera entrada activa pendiente)
   const nextHighlightTicket = useMemo(() => {
     if (!data || !data.emailVerified) return null;
-    const activeUpcoming = data.upcoming.filter((t) => !t.revoked);
-    if (activeUpcoming.length === 0) return null;
-    return activeUpcoming.find((t) => t.ha_entrado !== 'SÍ') || activeUpcoming[0];
+    return data.upcoming[0] || null;
   }, [data]);
 
   const sameEventHighlightCount = useMemo(() => {
     if (!data || !nextHighlightTicket) return 0;
-    return data.upcoming.filter(
-      (t) => !t.revoked && t.event_id === nextHighlightTicket.event_id
-    ).length;
+    return data.upcoming.filter((t) => t.event_id === nextHighlightTicket.event_id).length;
   }, [data, nextHighlightTicket]);
 
-  const pendingCount = useMemo(() => {
-    if (!data) return 0;
-    return data.upcoming.filter((t) => !t.revoked && t.ha_entrado !== 'SÍ').length;
-  }, [data]);
+  const activeCount = useMemo(() => (data ? data.upcoming.length : 0), [data]);
 
   // Filtrado por texto y estado
   const filterMatches = useCallback(
     (ticket: UserTicket) => {
-      if (ticketFilter === 'pending') {
-        if (ticket.revoked || ticket.ha_entrado === 'SÍ' || ticket.is_expired) return false;
-      } else if (ticketFilter === 'entered') {
-        if (ticket.ha_entrado !== 'SÍ') return false;
-      } else if (ticketFilter === 'upcoming') {
-        if (ticket.is_expired) return false;
-      } else if (ticketFilter === 'expired') {
-        if (!ticket.is_expired) return false;
-      }
+      const isUsed = ticket.ha_entrado === 'SÍ';
+      const isPureExpired = ticket.is_expired && !isUsed;
+      const isActive = !ticket.revoked && !isUsed && !ticket.is_expired;
+
+      if (ticketFilter === 'active' && !isActive) return false;
+      if (ticketFilter === 'used' && !isUsed) return false;
+      if (ticketFilter === 'expired' && !isPureExpired && !ticket.revoked) return false;
 
       const q = searchQuery.trim().toLowerCase();
       if (!q) return true;
@@ -667,9 +669,47 @@ export const UserPortal: React.FC<UserPortalProps> = ({
     }
   }
 
+  async function handleOpenWallet(ticket: UserTicket, platform: 'apple' | 'google') {
+    const key = `${ticket.id}:${platform}`;
+    setWalletLoadingKey(key);
+    setWalletError(null);
+    try {
+      const res =
+        platform === 'apple'
+          ? await fetchAppleWalletPass(ticket.id)
+          : await fetchGoogleWalletPass(ticket.id);
+
+      if (platform === 'apple' && res.configured && res.downloadUrl) {
+        // En iOS/macOS con certificados oficiales firmados, lanza directamente el .pkpass nativo
+        window.location.href = res.downloadUrl;
+        return;
+      }
+      if (platform === 'google' && res.configured && res.saveUrl) {
+        window.open(res.saveUrl, '_blank', 'noopener,noreferrer');
+        return;
+      }
+
+      setWalletModal({ ticket, passData: res });
+    } catch (err) {
+      if (err instanceof UnauthorizedError) {
+        onUnauthorized();
+        return;
+      }
+      setWalletError(
+        err instanceof Error
+          ? err.message
+          : `No se pudo abrir el pase para ${platform === 'apple' ? 'Apple Wallet' : 'Google Wallet'}.`
+      );
+    } finally {
+      setWalletLoadingKey(null);
+    }
+  }
+
   function renderTicketCard(ticket: UserTicket) {
     const entered = ticket.ha_entrado === 'SÍ';
     const revoked = Boolean(ticket.revoked);
+    const isArchived = entered || ticket.is_expired || revoked;
+    const isActive = !isArchived;
     const isBarcode = ticket.event.code_format === 'barcode';
     const qrSrc = qrMap[`${ticket.id}:${ticket.codigo_unico}`];
     const ticketLogo = ticket.event.logo_url || logoUrl || DEFAULT_LOGO_URL;
@@ -684,20 +724,20 @@ export const UserPortal: React.FC<UserPortalProps> = ({
         onContextMenu={(e) => e.preventDefault()}
         className={`anti-screenshot-pass flex flex-col overflow-hidden rounded-2xl border bg-surface transition select-none ${
           revoked
-            ? 'border-sem-invalid/50 opacity-85'
-            : ticket.is_expired
+            ? 'border-sem-invalid/50 opacity-80'
+            : isArchived
               ? 'border-line opacity-85'
               : ticket.is_today
                 ? 'border-brand-accent ring-2 ring-brand-soft'
                 : 'border-line hover:border-brand-accent'
         }`}
       >
-        {/* Cabecera azul institucional (#003DA5) */}
+        {/* Cabecera azul institucional (#003DA5) o gris archivada */}
         <div
           className={`flex items-start justify-between gap-3 px-5 py-4 text-on-brand ${
             revoked
               ? 'bg-sem-invalid'
-              : ticket.is_expired
+              : isArchived
                 ? 'bg-slate-600 dark:bg-slate-800'
                 : 'bg-brand'
           }`}
@@ -717,19 +757,29 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                   </>
                 )}
               </span>
-              {ticket.is_today && !revoked && (
+              {isActive && ticket.is_today && (
                 <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-[#003DA5] uppercase">
                   HOY
                 </span>
               )}
-              {!ticket.is_today && !ticket.is_expired && daysUntil !== null && daysUntil > 0 && (
+              {isActive && !ticket.is_today && daysUntil !== null && daysUntil > 0 && (
                 <span className="rounded-full bg-white/20 px-2.5 py-0.5 text-[11px] font-bold text-white">
                   {daysUntil === 1 ? 'Mañana' : `En ${daysUntil} días`}
                 </span>
               )}
-              {ticket.is_expired && (
+              {entered && !revoked && (
+                <span className="rounded-full bg-[#16A34A] px-2.5 py-0.5 text-[11px] font-bold text-white uppercase">
+                  USADA
+                </span>
+              )}
+              {ticket.is_expired && !entered && !revoked && (
                 <span className="rounded-full bg-white/20 px-2.5 py-0.5 text-[11px] font-bold text-white uppercase">
-                  Caducada
+                  EXPIRADA
+                </span>
+              )}
+              {revoked && (
+                <span className="rounded-full bg-black/25 px-2.5 py-0.5 text-[11px] font-bold text-white uppercase">
+                  ANULADA
                 </span>
               )}
             </div>
@@ -782,17 +832,17 @@ export const UserPortal: React.FC<UserPortalProps> = ({
             ) : entered ? (
               <>
                 <CheckCircle2 className="h-4 w-4 shrink-0" />
-                Ya accediste al recinto
+                Usada · Ya accediste al recinto
               </>
             ) : ticket.is_expired ? (
               <>
                 <Clock className="h-4 w-4 shrink-0" />
-                No utilizada (evento pasado)
+                Expirada (evento finalizado · archivada en Wallet)
               </>
             ) : (
               <>
                 <Clock className="h-4 w-4 shrink-0" />
-                Pendiente de acceso (lista para usar)
+                Activa · Lista para acceder
               </>
             )}
           </span>
@@ -948,6 +998,49 @@ export const UserPortal: React.FC<UserPortalProps> = ({
           </div>
         </div>
 
+        {/* Botones oficiales de Apple Wallet y Google Wallet (solo entradas activas) */}
+        {isActive && (
+          <div className="border-t border-line bg-surface px-5 py-3">
+            <div className="flex flex-wrap items-center justify-center gap-2.5 sm:justify-start">
+              <button
+                type="button"
+                disabled={walletLoadingKey === `${ticket.id}:apple`}
+                onClick={() => void handleOpenWallet(ticket, 'apple')}
+                title="Añadir a Cartera de Apple (Apple Wallet)"
+                className="inline-flex items-center justify-center rounded-xl transition hover:scale-[1.02] active:scale-[0.98] disabled:opacity-55"
+              >
+                <img
+                  src="/badges/add-to-apple-wallet.png"
+                  alt="Add to Apple Wallet"
+                  draggable={false}
+                  className="h-10 w-auto object-contain"
+                />
+              </button>
+
+              <button
+                type="button"
+                disabled={walletLoadingKey === `${ticket.id}:google`}
+                onClick={() => void handleOpenWallet(ticket, 'google')}
+                title="Añadir a Google Wallet"
+                className="inline-flex items-center justify-center rounded-full transition hover:scale-[1.02] active:scale-[0.98] disabled:opacity-55"
+              >
+                <img
+                  src="/badges/add-to-google-wallet.png"
+                  alt="Add to Google Wallet"
+                  draggable={false}
+                  className="h-10 w-auto object-contain"
+                />
+              </button>
+            </div>
+            {ticket.wallet_expires_label && (
+              <p className="mt-1.5 text-center text-[11px] text-muted sm:text-left">
+                Expira y se archiva automáticamente en Wallet el {ticket.wallet_expires_label} (al
+                día siguiente del evento).
+              </p>
+            )}
+          </div>
+        )}
+
         {/* Botones de acción principales */}
         <div className="flex items-center gap-2 border-t border-line bg-bg px-5 py-3">
           <button
@@ -1076,6 +1169,19 @@ export const UserPortal: React.FC<UserPortalProps> = ({
         {error && (
           <div className="rounded-2xl border border-sem-invalid/30 bg-sem-invalid/10 p-4 text-sm font-medium text-sem-invalid">
             {error}
+          </div>
+        )}
+
+        {walletError && (
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-sem-invalid/30 bg-sem-invalid/10 p-4 text-sm font-medium text-sem-invalid">
+            <span>{walletError}</span>
+            <button
+              type="button"
+              onClick={() => setWalletError(null)}
+              className="rounded-lg px-2 py-1 text-xs font-bold hover:bg-sem-invalid/10"
+            >
+              Cerrar
+            </button>
           </div>
         )}
 
@@ -1249,11 +1355,39 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                         <div className="flex flex-wrap items-center justify-center gap-2 sm:justify-end">
                           <button
                             type="button"
+                            disabled={walletLoadingKey === `${nextHighlightTicket.id}:apple`}
+                            onClick={() => void handleOpenWallet(nextHighlightTicket, 'apple')}
+                            className="inline-flex items-center rounded-xl transition hover:scale-[1.03] active:scale-[0.98] disabled:opacity-55"
+                          >
+                            <img
+                              src="/badges/add-to-apple-wallet.png"
+                              alt="Add to Apple Wallet"
+                              draggable={false}
+                              className="h-9 w-auto object-contain"
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={walletLoadingKey === `${nextHighlightTicket.id}:google`}
+                            onClick={() => void handleOpenWallet(nextHighlightTicket, 'google')}
+                            className="inline-flex items-center rounded-full transition hover:scale-[1.03] active:scale-[0.98] disabled:opacity-55"
+                          >
+                            <img
+                              src="/badges/add-to-google-wallet.png"
+                              alt="Add to Google Wallet"
+                              draggable={false}
+                              className="h-9 w-auto object-contain"
+                            />
+                          </button>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-center gap-2 sm:justify-end">
+                          <button
+                            type="button"
                             onClick={() => downloadTicketCalendarIcs(nextHighlightTicket)}
                             className="inline-flex items-center gap-1.5 rounded-xl bg-white/15 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-white/25"
                           >
                             <CalendarPlus className="h-3.5 w-3.5" />
-                            Añadir al calendario
+                            Calendario
                           </button>
                           {nextHighlightTicket.event.ubicacion && (
                             <a
@@ -1292,28 +1426,28 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setTicketFilter('pending')}
+                    onClick={() => setTicketFilter('active')}
                     className={`rounded-2xl border p-4 text-center transition ${
-                      ticketFilter === 'pending'
+                      ticketFilter === 'active'
                         ? 'border-brand-accent bg-brand-soft/60'
                         : 'border-line bg-surface hover:border-brand-accent'
                     }`}
                   >
-                    <p className="text-xs font-semibold text-brand-accent">Listas para usar</p>
+                    <p className="text-xs font-semibold text-brand-accent">Activas</p>
                     <p className="mt-1 text-2xl font-bold text-brand-accent sm:text-3xl">
-                      {pendingCount}
+                      {activeCount}
                     </p>
                   </button>
                   <button
                     type="button"
-                    onClick={() => setTicketFilter('entered')}
+                    onClick={() => setTicketFilter('used')}
                     className={`rounded-2xl border p-4 text-center transition ${
-                      ticketFilter === 'entered'
+                      ticketFilter === 'used'
                         ? 'border-sem-valid bg-sem-valid/10'
                         : 'border-line bg-surface hover:border-sem-valid'
                     }`}
                   >
-                    <p className="text-xs font-semibold text-sem-valid">Ya accedidas</p>
+                    <p className="text-xs font-semibold text-sem-valid">Usadas</p>
                     <p className="mt-1 text-2xl font-bold text-sem-valid sm:text-3xl">
                       {data.counts.entered}
                     </p>
@@ -1327,7 +1461,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                         : 'border-line bg-surface hover:border-brand-accent'
                     }`}
                   >
-                    <p className="text-xs font-semibold text-muted">Caducadas</p>
+                    <p className="text-xs font-semibold text-muted">Expiradas</p>
                     <p className="mt-1 text-2xl font-bold text-muted sm:text-3xl">
                       {data.counts.expired}
                     </p>
@@ -1361,10 +1495,9 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                     {(
                       [
                         { id: 'all', label: 'Todas' },
-                        { id: 'pending', label: 'Pendientes' },
-                        { id: 'entered', label: 'Ya usadas' },
-                        { id: 'upcoming', label: 'Próximas' },
-                        { id: 'expired', label: 'Caducadas' },
+                        { id: 'active', label: 'Activas' },
+                        { id: 'used', label: 'Usadas' },
+                        { id: 'expired', label: 'Expiradas' },
                       ] as const
                     ).map((opt) => (
                       <button
@@ -1402,13 +1535,13 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                   </div>
                 ) : (
                   <>
-                    {/* SECCIÓN 1: PRÓXIMAS ENTRADAS */}
-                    {ticketFilter !== 'expired' && (
+                    {/* SECCIÓN 1: PRÓXIMAS ENTRADAS ACTIVAS */}
+                    {ticketFilter !== 'expired' && ticketFilter !== 'used' && (
                       <section className="space-y-4">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <h2 className="flex items-center gap-2 text-xl font-bold text-ink">
                             <Sparkles className="h-5 w-5 text-brand-accent" />
-                            Próximas entradas ({filteredUpcoming.length})
+                            Próximas entradas activas ({filteredUpcoming.length})
                           </h2>
                           <span className="text-xs text-muted">
                             Ordenadas de la más cercana a la más lejana
@@ -1417,7 +1550,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
 
                         {filteredUpcoming.length === 0 ? (
                           <div className="rounded-2xl border border-line bg-surface px-5 py-8 text-center text-sm text-muted">
-                            No tienes entradas próximas que coincidan con este filtro.
+                            No tienes entradas activas pendientes en este momento.
                           </div>
                         ) : (
                           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -1427,20 +1560,22 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                       </section>
                     )}
 
-                    {/* SECCIÓN 2: ENTRADAS CADUCADAS */}
-                    {ticketFilter !== 'upcoming' && ticketFilter !== 'pending' && (
+                    {/* SECCIÓN 2 (AL FINAL): ENTRADAS USADAS Y EXPIRADAS */}
+                    {ticketFilter !== 'active' && (
                       <section className="space-y-4">
                         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-6">
                           <h2 className="flex items-center gap-2 text-xl font-bold text-muted">
                             <History className="h-5 w-5" />
-                            Entradas caducadas ({filteredExpired.length})
+                            Entradas usadas y expiradas ({filteredExpired.length})
                           </h2>
-                          <span className="text-xs text-muted">Eventos de fechas anteriores</span>
+                          <span className="text-xs text-muted">
+                            Se mueven aquí automáticamente al escanearse o al día siguiente del evento
+                          </span>
                         </div>
 
                         {filteredExpired.length === 0 ? (
                           <div className="rounded-2xl border border-line bg-surface px-5 py-8 text-center text-sm text-muted">
-                            No tienes entradas caducadas todavía.
+                            No tienes entradas usadas ni expiradas todavía.
                           </div>
                         ) : (
                           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -1733,6 +1868,19 @@ export const UserPortal: React.FC<UserPortalProps> = ({
       </main>
 
       <LegalFooter onOpenLegal={onOpenLegal} />
+
+      {/* MODAL REALISTA DE APPLE WALLET / GOOGLE WALLET */}
+      {walletModal && (
+        <WalletPassModal
+          ticket={walletModal.ticket}
+          passData={walletModal.passData}
+          qrSrc={qrMap[`${walletModal.ticket.id}:${walletModal.ticket.codigo_unico}`]}
+          logoUrl={logoUrl}
+          onClose={() => setWalletModal(null)}
+          onOpenFullscreen={() => setZoomTicketId(walletModal.ticket.id)}
+          onDownloadPng={() => void handleDownloadPng(walletModal.ticket)}
+        />
+      )}
 
       {/* VISTA AMPLIADA DE ALTA LUMINANCIA A PANTALLA COMPLETA + CARRUSEL DE PASES */}
       {zoomTicket && (

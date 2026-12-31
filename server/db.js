@@ -4252,6 +4252,7 @@ export async function getUserTicketsByEmail(rawEmail, isVerified = true) {
   const upcoming = [];
   const expired = [];
   let enteredCount = 0;
+  let pureExpiredCount = 0;
 
   // Cargar franjas horarias para los eventos presentes en las entradas del usuario
   const eventIds = [...new Set(res.rows.map((r) => Number(r.event_id)))];
@@ -4262,11 +4263,36 @@ export async function getUserTicketsByEmail(rawEmail, isVerified = true) {
 
   for (const row of res.rows) {
     const haEntrado = normalizeHaEntrado(row.ha_entrado);
-    if (haEntrado === 'SÍ') enteredCount++;
-
+    const isRevoked = Number(row.revoked ?? 0) === 1;
     const resolvedDate = resolveEventIsoDate(row.event_date, row.event_fecha);
     const isExpired = Boolean(resolvedDate && resolvedDate < today);
     const isToday = Boolean(resolvedDate && resolvedDate === today);
+
+    if (haEntrado === 'SÍ') {
+      enteredCount++;
+    } else if (isExpired) {
+      pureExpiredCount++;
+    }
+
+    const lifecycleStatus = isRevoked
+      ? 'REVOKED'
+      : haEntrado === 'SÍ'
+        ? 'USED'
+        : isExpired
+          ? 'EXPIRED'
+          : 'ACTIVE';
+
+    let walletExpiresAt = '';
+    let walletExpiresLabel = '';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(resolvedDate)) {
+      const [y, m, d] = resolvedDate.split('-').map(Number);
+      const nextDay = new Date(Date.UTC(y, m - 1, d + 1, 6, 0, 0));
+      walletExpiresAt = nextDay.toISOString();
+      walletExpiresLabel = `${String(nextDay.getUTCDate()).padStart(2, '0')}/${String(
+        nextDay.getUTCMonth() + 1
+      ).padStart(2, '0')}/${nextDay.getUTCFullYear()}`;
+    }
+
     const eventId = Number(row.event_id);
     const codigoUnico = String(row.codigo_unico ?? '');
     const qrToken = signQrPayload(eventId, codigoUnico, 2);
@@ -4287,13 +4313,16 @@ export async function getUserTicketsByEmail(rawEmail, isVerified = true) {
       qr_token: qrToken,
       ha_entrado: haEntrado,
       hora_entrada: String(row.hora_entrada ?? ''),
-      revoked: Number(row.revoked ?? 0) === 1,
+      revoked: isRevoked,
       revoked_reason: String(row.revoked_reason ?? ''),
       time_window: matchedTw
         ? { hora_inicio: matchedTw.hora_inicio, hora_limite: matchedTw.hora_limite }
         : null,
       is_expired: isExpired,
       is_today: isToday,
+      lifecycle_status: lifecycleStatus,
+      wallet_expires_at: walletExpiresAt,
+      wallet_expires_label: walletExpiresLabel,
       event: {
         id: eventId,
         slug: String(row.event_slug ?? ''),
@@ -4319,10 +4348,11 @@ export async function getUserTicketsByEmail(rawEmail, isVerified = true) {
       },
     };
 
-    if (isExpired) {
-      expired.push(ticket);
-    } else {
+    // Las entradas usadas, expiradas o anuladas pasan automáticamente al final (sección archivo)
+    if (lifecycleStatus === 'ACTIVE') {
       upcoming.push(ticket);
+    } else {
+      expired.push(ticket);
     }
   }
 
@@ -4334,6 +4364,7 @@ export async function getUserTicketsByEmail(rawEmail, isVerified = true) {
   });
 
   expired.sort((a, b) => {
+    // Primero las usadas recientemente, luego expiradas y anuladas, ordenadas de más reciente a más antigua
     const da = a.event.resolved_date || '0000-01-01';
     const dbDate = b.event.resolved_date || '0000-01-01';
     if (da !== dbDate) return dbDate.localeCompare(da);
@@ -4349,8 +4380,9 @@ export async function getUserTicketsByEmail(rawEmail, isVerified = true) {
     counts: {
       total: upcoming.length + expired.length,
       upcoming: upcoming.length,
-      expired: expired.length,
+      expired: pureExpiredCount,
       entered: enteredCount,
+      archived: expired.length,
     },
   };
 }
@@ -4408,13 +4440,21 @@ export async function getUserSingleTicket(rawEmail, attendeeId) {
   const eventId = Number(row.event_id);
   const codigoUnico = String(row.codigo_unico ?? '');
   const qrToken = signQrPayload(eventId, codigoUnico, 2);
+  const tipoEntrada = String(row.tipo_entrada ?? '') || 'Familia';
+  const today = getTodayIsoDate();
+  const resolvedDate = resolveEventIsoDate(row.event_date, row.event_fecha);
+  const isExpired = Boolean(resolvedDate && resolvedDate < today);
+  const isToday = Boolean(resolvedDate && resolvedDate === today);
+  const rules = await listTimeWindowRules(eventId);
+  const matchedTw = resolveTimeWindowRuleForAttendee(rules, tipoEntrada);
 
   return {
     id: Number(row.id),
+    event_id: eventId,
     nombre: String(row.nombre ?? ''),
     apellidos: String(row.apellidos ?? ''),
     email: String(row.email ?? ''),
-    tipo_entrada: String(row.tipo_entrada ?? '') || 'Familia',
+    tipo_entrada: tipoEntrada,
     etiquetas: normalizeTagsArray(row.etiquetas),
     codigo_unico: codigoUnico,
     qr_token: qrToken,
@@ -4422,11 +4462,18 @@ export async function getUserSingleTicket(rawEmail, attendeeId) {
     hora_entrada: String(row.hora_entrada ?? ''),
     revoked: Number(row.revoked ?? 0) === 1,
     revoked_reason: String(row.revoked_reason ?? ''),
+    is_expired: isExpired,
+    is_today: isToday,
+    time_window: matchedTw
+      ? { hora_inicio: matchedTw.hora_inicio, hora_limite: matchedTw.hora_limite }
+      : null,
     event: {
+      id: eventId,
       slug: String(row.event_slug ?? ''),
       titulo: String(row.event_titulo ?? ''),
       fecha: String(row.event_fecha ?? ''),
       event_date: String(row.event_date ?? ''),
+      resolved_date: resolvedDate,
       ubicacion: String(row.event_ubicacion ?? ''),
       code_format: normalizeCodeFormat(row.event_code_format),
       organizer_username:

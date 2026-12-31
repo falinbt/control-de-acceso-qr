@@ -23,6 +23,7 @@ import type {
   UnifiedLoginChoice,
   UploadResponse,
   UserTicketsResponse,
+  WalletPassResponse,
 } from './types';
 
 export class UnauthorizedError extends Error {
@@ -413,6 +414,20 @@ export async function deleteMyAccountAndData(
 }
 
 export const deleteUserAccount = deleteMyAccountAndData;
+
+export async function fetchAppleWalletPass(ticketId: number): Promise<WalletPassResponse> {
+  const res = await fetch(`/api/user/tickets/${ticketId}/wallet/apple`, {
+    credentials: 'same-origin',
+  });
+  return handleJson<WalletPassResponse>(res);
+}
+
+export async function fetchGoogleWalletPass(ticketId: number): Promise<WalletPassResponse> {
+  const res = await fetch(`/api/user/tickets/${ticketId}/wallet/google`, {
+    credentials: 'same-origin',
+  });
+  return handleJson<WalletPassResponse>(res);
+}
 
 export async function updateUserProfile(displayName: string): Promise<{
   ok: boolean;
