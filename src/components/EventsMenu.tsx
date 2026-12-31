@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import type { CustomTag, EventItem, LegalPageId, ManagerAccount } from '../types';
 import {
+  adminRegenerateUserPassword,
   adminSendPasswordReset,
   createEvent,
   deleteEvent,
@@ -102,19 +103,26 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
   const [showAdminCredsModal, setShowAdminCredsModal] = useState(false);
   const [adminCredsNotice, setAdminCredsNotice] = useState<string | null>(null);
 
-  // Estado del bloque de restablecimiento de contraseña de asistentes (solo admin)
+  // Estado del bloque de gestión de contraseñas de asistentes (solo admin)
+  const [userPassMode, setUserPassMode] = useState<'direct' | 'email'>('direct');
   const [smtpStatus, setSmtpStatus] = useState<{
     configured: boolean;
     sender: string;
   } | null>(null);
   const [resetEmail, setResetEmail] = useState('');
+  const [customUserPass, setCustomUserPass] = useState('');
+  const [showCustomUserPass, setShowCustomUserPass] = useState(false);
   const [sendingReset, setSendingReset] = useState(false);
   const [resetResult, setResetResult] = useState<{
     type: 'success' | 'warn' | 'error';
     message: string;
     resetUrl?: string;
+    newPassword?: string;
+    shareMessage?: string;
   } | null>(null);
   const [copiedResetLink, setCopiedResetLink] = useState(false);
+  const [copiedDirectPass, setCopiedDirectPass] = useState(false);
+  const [copiedShareMsg, setCopiedShareMsg] = useState(false);
 
   useEffect(() => {
     if (!isAdmin) return;
@@ -203,6 +211,37 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
     navigator.clipboard?.writeText(pass).catch(() => {});
     setCopiedPassId(id);
     setTimeout(() => setCopiedPassId(null), 1800);
+  }
+
+  async function handleRegenerateUserPassword(e: React.FormEvent) {
+    e.preventDefault();
+    const targetEmail = resetEmail.trim();
+    if (!targetEmail) return;
+
+    setSendingReset(true);
+    setResetResult(null);
+    setCopiedDirectPass(false);
+    setCopiedShareMsg(false);
+    try {
+      const res = await adminRegenerateUserPassword(targetEmail, customUserPass.trim());
+      setResetResult({
+        type: 'success',
+        message: res.message,
+        newPassword: res.newPassword,
+        shareMessage: res.shareMessage,
+      });
+      setCustomUserPass('');
+    } catch (err) {
+      setResetResult({
+        type: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'No se pudo regenerar la contraseña del usuario.',
+      });
+    } finally {
+      setSendingReset(false);
+    }
   }
 
   async function handleSendPasswordReset(e: React.FormEvent) {
@@ -758,62 +797,163 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
           onResetLogo={handleResetBrand}
         />
 
-        {/* Restablecer contraseña de un asistente (SOLO ADMIN) */}
+        {/* Regenerar o restablecer contraseña de un asistente (SOLO ADMIN) */}
         {isAdmin && (
           <section className="rounded-2xl border border-line bg-surface p-5 sm:p-6">
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <h3 className="flex items-center gap-2 text-lg font-bold text-ink">
-                  <Mail className="h-5 w-5 text-brand-accent" />
-                  Restablecer contraseña de un asistente
+                  <KeyRound className="h-5 w-5 text-brand-accent" />
+                  Contraseñas de usuarios asistentes
                 </h3>
                 <p className="mt-1 text-sm text-muted">
-                  Si un asistente olvidó la contraseña de su portal &quot;Mis Entradas&quot;,
-                  introduce su correo y le enviaremos un enlace seguro (válido 1 hora).
+                  Regenera tú mismo una nueva contraseña para cualquier asistente{' '}
+                  <strong className="text-ink">sin que le llegue ningún correo</strong>, o envíale
+                  un enlace de restablecimiento por email si lo prefieres.
                 </p>
               </div>
 
-              {smtpStatus && (
-                <span
-                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold ${
-                    smtpStatus.configured
-                      ? 'border-sem-valid/30 bg-sem-valid/10 text-sem-valid'
-                      : 'border-sem-warn/30 bg-sem-warn/10 text-sem-warn'
+              <div className="inline-flex shrink-0 rounded-xl border border-line bg-bg p-1 text-xs font-bold">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUserPassMode('direct');
+                    setResetResult(null);
+                  }}
+                  className={`rounded-lg px-3 py-1.5 transition ${
+                    userPassMode === 'direct'
+                      ? 'bg-brand text-on-brand'
+                      : 'text-muted hover:text-ink'
                   }`}
                 >
-                  <Mail className="h-3.5 w-3.5" />
-                  {smtpStatus.configured
-                    ? `Gmail activo (${smtpStatus.sender})`
-                    : 'Gmail SMTP pendiente de configurar'}
-                </span>
-              )}
+                  Regenerar directa (sin correo)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUserPassMode('email');
+                    setResetResult(null);
+                  }}
+                  className={`rounded-lg px-3 py-1.5 transition ${
+                    userPassMode === 'email'
+                      ? 'bg-brand text-on-brand'
+                      : 'text-muted hover:text-ink'
+                  }`}
+                >
+                  Enviar enlace por correo
+                </button>
+              </div>
             </div>
 
-            <form
-              onSubmit={handleSendPasswordReset}
-              className="mt-4 flex flex-col gap-2.5 sm:flex-row"
-            >
-              <input
-                type="email"
-                required
-                value={resetEmail}
-                onChange={(e) => setResetEmail(e.target.value)}
-                placeholder="Correo electrónico del asistente (ej. familia@correo.com)"
-                className="flex-1 rounded-xl border border-line bg-bg px-4 py-3 text-sm text-ink placeholder:text-muted/70 focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={sendingReset || !resetEmail.trim()}
-                className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-brand px-5 py-3 text-sm font-bold text-on-brand transition hover:bg-brand-hover active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
+            {userPassMode === 'direct' ? (
+              <form
+                onSubmit={handleRegenerateUserPassword}
+                className="mt-4 space-y-3 rounded-xl border border-line bg-bg p-4"
               >
-                <Send className="h-4 w-4" />
-                {sendingReset ? 'Enviando...' : 'Enviar correo de restablecimiento'}
-              </button>
-            </form>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-muted">
+                      Correo electrónico del usuario *
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      value={resetEmail}
+                      onChange={(e) => setResetEmail(e.target.value)}
+                      placeholder="Ej. familia@correo.com"
+                      className="w-full rounded-xl border border-line bg-surface px-3.5 py-2.5 text-sm text-ink placeholder:text-muted/70 focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-muted">
+                      Nueva contraseña (déjala vacía para generarla automáticamente)
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showCustomUserPass ? 'text' : 'password'}
+                        minLength={6}
+                        value={customUserPass}
+                        onChange={(e) => setCustomUserPass(e.target.value)}
+                        placeholder="Automática (o escribe mín. 6 caracteres)"
+                        autoComplete="new-password"
+                        className="w-full rounded-xl border border-line bg-surface py-2.5 pr-10 pl-3.5 font-mono text-sm text-ink placeholder:font-sans placeholder:text-muted/70 focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowCustomUserPass((v) => !v)}
+                        aria-label={showCustomUserPass ? 'Ocultar' : 'Mostrar'}
+                        className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded p-1 text-muted hover:text-ink"
+                      >
+                        {showCustomUserPass ? (
+                          <EyeOff className="h-4 w-4" />
+                        ) : (
+                          <Eye className="h-4 w-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  <p className="text-xs text-muted">
+                    La nueva clave se guarda al instante y{' '}
+                    <strong className="text-ink">no se envía ningún correo</strong> al asistente.
+                  </p>
+                  <button
+                    type="submit"
+                    disabled={sendingReset || !resetEmail.trim()}
+                    className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-brand px-5 py-2.5 text-sm font-bold text-on-brand transition hover:bg-brand-hover active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    <Wand2 className="h-4 w-4" />
+                    {sendingReset ? 'Regenerando...' : 'Regenerar contraseña'}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="mt-4 space-y-3">
+                {smtpStatus && (
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold ${
+                      smtpStatus.configured
+                        ? 'border-sem-valid/30 bg-sem-valid/10 text-sem-valid'
+                        : 'border-sem-warn/30 bg-sem-warn/10 text-sem-warn'
+                    }`}
+                  >
+                    <Mail className="h-3.5 w-3.5" />
+                    {smtpStatus.configured
+                      ? `Gmail activo (${smtpStatus.sender})`
+                      : 'Gmail SMTP pendiente de configurar'}
+                  </span>
+                )}
+
+                <form
+                  onSubmit={handleSendPasswordReset}
+                  className="flex flex-col gap-2.5 sm:flex-row"
+                >
+                  <input
+                    type="email"
+                    required
+                    value={resetEmail}
+                    onChange={(e) => setResetEmail(e.target.value)}
+                    placeholder="Correo electrónico del asistente (ej. familia@correo.com)"
+                    className="flex-1 rounded-xl border border-line bg-bg px-4 py-3 text-sm text-ink placeholder:text-muted/70 focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={sendingReset || !resetEmail.trim()}
+                    className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-brand px-5 py-3 text-sm font-bold text-on-brand transition hover:bg-brand-hover active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    <Send className="h-4 w-4" />
+                    {sendingReset ? 'Enviando...' : 'Enviar correo de restablecimiento'}
+                  </button>
+                </form>
+              </div>
+            )}
 
             {resetResult && (
               <div
-                className={`mt-4 space-y-2.5 rounded-xl border px-4 py-3 text-sm font-medium ${
+                className={`mt-4 space-y-3 rounded-xl border px-4 py-3.5 text-sm font-medium ${
                   resetResult.type === 'success'
                     ? 'border-sem-valid/30 bg-sem-valid/10 text-ink'
                     : resetResult.type === 'warn'
@@ -833,6 +973,69 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                   )}
                   <span>{resetResult.message}</span>
                 </div>
+
+                {resetResult.newPassword && (
+                  <div className="space-y-2.5 rounded-lg border border-line bg-bg p-3">
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                      <div>
+                        <p className="text-[11px] font-bold tracking-wider text-muted uppercase">
+                          Nueva contraseña generada (sin envío de correo)
+                        </p>
+                        <code className="mt-0.5 block font-mono text-lg font-extrabold tracking-wide text-brand-accent">
+                          {resetResult.newPassword}
+                        </code>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(resetResult.newPassword!).catch(() => {});
+                            setCopiedDirectPass(true);
+                            setTimeout(() => setCopiedDirectPass(false), 1800);
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 py-1.5 text-xs font-bold text-on-brand hover:bg-brand-hover"
+                        >
+                          {copiedDirectPass ? (
+                            <>
+                              <Check className="h-3.5 w-3.5" />
+                              Clave copiada
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3.5 w-3.5" />
+                              Copiar contraseña
+                            </>
+                          )}
+                        </button>
+                        {resetResult.shareMessage && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard
+                                ?.writeText(resetResult.shareMessage!)
+                                .catch(() => {});
+                              setCopiedShareMsg(true);
+                              setTimeout(() => setCopiedShareMsg(false), 1800);
+                            }}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink hover:bg-brand-soft"
+                          >
+                            {copiedShareMsg ? (
+                              <>
+                                <Check className="h-3.5 w-3.5 text-sem-valid" />
+                                Mensaje copiado
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3.5 w-3.5 text-brand-accent" />
+                                Copiar mensaje completo
+                              </>
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {resetResult.resetUrl && (
                   <div className="flex flex-col gap-2 rounded-lg border border-line bg-bg p-2.5 sm:flex-row sm:items-center sm:justify-between">

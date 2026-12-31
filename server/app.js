@@ -60,6 +60,7 @@ import {
   createPasswordResetToken,
   verifyPasswordResetToken,
   consumeResetTokenAndUpdatePassword,
+  adminRegenerateUserPassword,
   getUserTicketsByEmail,
   getUserSingleTicket,
 } from './db.js';
@@ -923,6 +924,35 @@ app.get('/api/admin/smtp-status', requireAuth, requireAdmin, (_req, res) => {
     configured: isMailerConfigured(),
     sender: getMailerSender(),
   });
+});
+
+app.post('/api/admin/regenerate-user-password', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const email = req.body?.email;
+    const customPassword = req.body?.password ?? '';
+    const updated = await adminRegenerateUserPassword(email, customPassword);
+    const origin = getAppOrigin(req);
+    const shareMessage = [
+      'Hola,',
+      '',
+      'Tu contraseña para consultar tus entradas en Control de Acceso QR se ha actualizado:',
+      `• Acceso web: ${origin}`,
+      `• Correo: ${updated.email}`,
+      `• Nueva contraseña: ${updated.newPassword}`,
+    ].join('\n');
+
+    res.json({
+      ok: true,
+      email: updated.email,
+      newPassword: updated.newPassword,
+      shareMessage,
+      message: `Contraseña regenerada correctamente para ${updated.email}. No se ha enviado ningún correo electrónico.`,
+    });
+  } catch (err) {
+    res.status(400).json({
+      error: err.message || 'No se pudo regenerar la contraseña del usuario.',
+    });
+  }
 });
 
 app.post('/api/admin/send-password-reset', requireAuth, requireAdmin, async (req, res) => {

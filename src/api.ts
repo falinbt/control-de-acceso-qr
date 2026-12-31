@@ -386,6 +386,25 @@ export async function fetchSmtpStatus(): Promise<{ configured: boolean; sender: 
   return handleJson(res);
 }
 
+export async function adminRegenerateUserPassword(
+  email: string,
+  password = ''
+): Promise<{
+  ok: boolean;
+  email: string;
+  newPassword: string;
+  shareMessage: string;
+  message: string;
+}> {
+  const res = await fetch('/api/admin/regenerate-user-password', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  });
+  return handleJson(res);
+}
+
 export async function adminSendPasswordReset(email: string): Promise<{
   ok: boolean;
   sent: boolean;

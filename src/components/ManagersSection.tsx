@@ -66,8 +66,12 @@ export const ManagersSection: React.FC<ManagersSectionProps> = ({ onManagersChan
   const [editTarget, setEditTarget] = useState<ManagerAccount | null>(null);
   const [editUsername, setEditUsername] = useState('');
   const [editDisplayName, setEditDisplayName] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+  const [editMaxEvents, setEditMaxEvents] = useState('0');
+  const [editExpiresAt, setEditExpiresAt] = useState('');
   const [editError, setEditError] = useState<string | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
   const loadManagers = useCallback(async () => {
     setLoading(true);
@@ -148,6 +152,9 @@ export const ManagersSection: React.FC<ManagersSectionProps> = ({ onManagersChan
     setEditTarget(m);
     setEditUsername(m.username);
     setEditDisplayName(m.display_name);
+    setEditEmail(m.email || '');
+    setEditMaxEvents(String(m.max_events ?? 0));
+    setEditExpiresAt(m.expires_at || '');
     setEditError(null);
   }
 
@@ -159,22 +166,33 @@ export const ManagersSection: React.FC<ManagersSectionProps> = ({ onManagersChan
       setEditError('El usuario debe tener entre 3 y 32 caracteres.');
       return;
     }
+    const parsedMax = Math.max(0, Number.parseInt(editMaxEvents, 10) || 0);
     setSavingEdit(true);
     setEditError(null);
     setError(null);
+    setStatusNotice(null);
     try {
       const res = await updateManagerAccount(editTarget.id, {
         username: cleanUser,
         display_name: editDisplayName.trim() || cleanUser,
+        email: editEmail.trim(),
+        max_events: parsedMax,
+        expires_at: editExpiresAt.trim(),
       });
       if (res.noticeMessage) {
         setWelcomeText(res.noticeMessage);
+      } else {
+        setStatusNotice(
+          `Gestor @${res.manager.username} actualizado (límite: ${
+            res.manager.max_events > 0 ? `${res.manager.max_events} evento(s)` : 'ilimitado'
+          }${res.manager.expires_at ? ` · caduca ${res.manager.expires_at}` : ''}).`
+        );
       }
       setEditTarget(null);
       await loadManagers();
       if (onManagersChanged) await onManagersChanged();
     } catch (err) {
-      setEditError(err instanceof Error ? err.message : 'No se pudo actualizar el usuario.');
+      setEditError(err instanceof Error ? err.message : 'No se pudo actualizar el gestor.');
     } finally {
       setSavingEdit(false);
     }
@@ -364,6 +382,22 @@ export const ManagersSection: React.FC<ManagersSectionProps> = ({ onManagersChan
         </div>
       )}
 
+      {statusNotice && (
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-sem-valid/35 bg-sem-valid/10 px-4 py-3 text-sm font-semibold text-sem-valid">
+          <span className="inline-flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            {statusNotice}
+          </span>
+          <button
+            type="button"
+            onClick={() => setStatusNotice(null)}
+            className="text-xs font-bold underline"
+          >
+            Cerrar
+          </button>
+        </div>
+      )}
+
       {/* Mensaje de bienvenida listo para copiar y responder a spamfbt004@gmail.com */}
       {welcomeText && (
         <div className="space-y-2.5 rounded-xl border border-sem-valid/35 bg-sem-valid/10 p-4">
@@ -480,18 +514,18 @@ export const ManagersSection: React.FC<ManagersSectionProps> = ({ onManagersChan
                           type="button"
                           disabled={isBusy}
                           onClick={() => openEditUserModal(m)}
-                          title="Cambiar nombre de usuario del organizador (solo administrador)"
+                          title="Editar usuario, límite de eventos y caducidad (solo administrador)"
                           className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs font-bold text-ink hover:bg-brand-soft disabled:opacity-50"
                         >
                           <Pencil className="h-3.5 w-3.5 text-brand-accent" />
-                          Usuario
+                          Editar
                         </button>
 
                         <button
                           type="button"
                           disabled={isBusy}
                           onClick={() => void handleResetPass(m)}
-                          title="Generar nueva contraseña temporal y cerrar sesiones antiguas"
+                          title="Regenerar nueva contraseña temporal sin enviar ningún correo"
                           className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs font-bold text-ink hover:bg-brand-soft disabled:opacity-50"
                         >
                           <KeyRound className="h-3.5 w-3.5 text-brand-accent" />
@@ -521,20 +555,19 @@ export const ManagersSection: React.FC<ManagersSectionProps> = ({ onManagersChan
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="Cambiar usuario de organizador"
+          aria-label="Editar organizador"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
         >
           <div className="w-full max-w-md rounded-2xl border border-line bg-surface p-6 shadow-2xl">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h4 className="text-lg font-bold text-ink">
-                  Cambiar usuario del organizador
-                </h4>
+                <h4 className="text-lg font-bold text-ink">Editar cuenta de organizador</h4>
                 <p className="mt-0.5 text-xs text-muted">
                   Usuario actual:{' '}
                   <span className="font-mono font-bold text-brand-accent">
                     @{editTarget.username}
-                  </span>
+                  </span>{' '}
+                  · {editTarget.events_count} evento(s) creados
                 </p>
               </div>
               <button
@@ -547,15 +580,15 @@ export const ManagersSection: React.FC<ManagersSectionProps> = ({ onManagersChan
             </div>
 
             <p className="mt-2.5 text-xs leading-relaxed text-muted">
-              Solo el administrador puede cambiar el nombre de usuario de los organizadores. El
-              nuevo usuario se actualizará automáticamente en sus eventos y en todas las entradas
-              visibles desde las cuentas de los asistentes.
+              Modifica el usuario, el <strong className="text-ink">límite de eventos</strong> o la
+              caducidad sin eliminar la cuenta ni perder sus eventos. Si cambias el usuario, se
+              reflejará automáticamente en sus eventos y en las entradas de los asistentes.
             </p>
 
             <form onSubmit={handleSaveEditUser} className="mt-4 space-y-3.5">
               <div>
                 <label className="mb-1 block text-xs font-semibold text-muted">
-                  Nuevo usuario de acceso *
+                  Usuario de acceso *
                 </label>
                 <input
                   type="text"
@@ -569,17 +602,74 @@ export const ManagersSection: React.FC<ManagersSectionProps> = ({ onManagersChan
                 />
               </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-muted">
-                  Nombre / Organización
-                </label>
-                <input
-                  type="text"
-                  value={editDisplayName}
-                  onChange={(e) => setEditDisplayName(e.target.value)}
-                  placeholder="Nombre visible de la organización"
-                  className="w-full rounded-xl border border-line bg-bg px-3.5 py-2.5 text-sm text-ink focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
-                />
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-muted">
+                    Nombre / Organización
+                  </label>
+                  <input
+                    type="text"
+                    value={editDisplayName}
+                    onChange={(e) => setEditDisplayName(e.target.value)}
+                    placeholder="Nombre visible"
+                    className="w-full rounded-xl border border-line bg-bg px-3.5 py-2.5 text-sm text-ink focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-muted">
+                    Correo de contacto
+                  </label>
+                  <input
+                    type="email"
+                    value={editEmail}
+                    onChange={(e) => setEditEmail(e.target.value)}
+                    placeholder="contacto@empresa.es"
+                    className="w-full rounded-xl border border-line bg-bg px-3.5 py-2.5 text-sm text-ink focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 flex items-center gap-1 text-xs font-semibold text-muted">
+                    <Hash className="h-3.5 w-3.5 text-brand-accent" />
+                    Límite de eventos (0 = ∞)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={500}
+                    value={editMaxEvents}
+                    onChange={(e) => setEditMaxEvents(e.target.value)}
+                    className="w-full rounded-xl border border-line bg-bg px-3.5 py-2.5 text-sm font-semibold text-ink focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
+                  />
+                  <p className="mt-1 text-[11px] text-muted">
+                    Usa <strong className="text-ink">0</strong> para eventos ilimitados.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="mb-1 flex items-center gap-1 text-xs font-semibold text-muted">
+                    <Calendar className="h-3.5 w-3.5 text-brand-accent" />
+                    Caducidad (opcional)
+                  </label>
+                  <input
+                    type="date"
+                    value={editExpiresAt}
+                    onChange={(e) => setEditExpiresAt(e.target.value)}
+                    className="w-full rounded-xl border border-line bg-bg px-3.5 py-2.5 text-sm text-ink focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
+                  />
+                  {editExpiresAt && (
+                    <button
+                      type="button"
+                      onClick={() => setEditExpiresAt('')}
+                      className="mt-1 text-[11px] font-semibold text-brand-accent hover:underline"
+                    >
+                      Quitar fecha de caducidad
+                    </button>
+                  )}
+                </div>
               </div>
 
               {editError && (
@@ -604,7 +694,7 @@ export const ManagersSection: React.FC<ManagersSectionProps> = ({ onManagersChan
                   className="inline-flex items-center gap-1.5 rounded-xl bg-brand px-4 py-2 text-sm font-bold text-on-brand hover:bg-brand-hover disabled:opacity-50"
                 >
                   <CheckCircle2 className="h-4 w-4" />
-                  {savingEdit ? 'Guardando...' : 'Guardar usuario'}
+                  {savingEdit ? 'Guardando...' : 'Guardar cambios'}
                 </button>
               </div>
             </form>

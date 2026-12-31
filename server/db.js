@@ -3423,6 +3423,60 @@ export async function consumeResetTokenAndUpdatePassword(rawToken, newPassword) 
   };
 }
 
+export async function adminRegenerateUserPassword(rawEmail, rawCustomPassword = '') {
+  await ensureSchema();
+  const db = getDb();
+  const email = normalizeEmail(rawEmail);
+
+  if (!isValidEmail(email)) {
+    throw new Error('Introduce un correo electrónico válido.');
+  }
+
+  const user = await findUserByEmail(email);
+  if (!user) {
+    throw new Error(
+      `El correo "${email}" todavía no tiene cuenta creada en la web. Puede registrarse directamente con su correo y elegir su contraseña.`
+    );
+  }
+
+  const custom = String(rawCustomPassword ?? '').trim();
+  let newPassword = custom;
+  if (custom) {
+    if (custom.length < 6) {
+      throw new Error('La nueva contraseña debe tener al menos 6 caracteres.');
+    }
+  } else {
+    const alphabet = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const bytes = crypto.randomBytes(8);
+    let suffix = '';
+    for (let i = 0; i < 8; i++) {
+      suffix += alphabet[bytes[i] % alphabet.length];
+    }
+    newPassword = `Qr-${suffix}`;
+  }
+
+  const newHash = hashUserPassword(newPassword);
+  await db.batch(
+    [
+      {
+        sql: `UPDATE users SET password_hash = ? WHERE id = ?`,
+        args: [newHash, user.id],
+      },
+      {
+        sql: `UPDATE password_reset_tokens SET used = 1 WHERE user_id = ? AND used = 0`,
+        args: [user.id],
+      },
+    ],
+    'write'
+  );
+
+  return {
+    id: user.id,
+    email: user.email,
+    newPassword,
+  };
+}
+
 export async function getUserTicketsByEmail(rawEmail, isVerified = true) {
   await ensureSchema();
   const db = getDb();
