@@ -22,14 +22,28 @@ import {
   CheckCircle2,
   ShieldAlert,
   UserCog,
+  ArrowLeftRight,
+  Search,
+  BadgeCheck,
+  X,
 } from 'lucide-react';
-import type { CustomTag, EventItem, LegalPageId, ManagerAccount } from '../types';
+import type {
+  AdminRegisteredUser,
+  CustomTag,
+  EventItem,
+  LegalPageId,
+  ManagerAccount,
+} from '../types';
 import {
   adminRegenerateUserPassword,
   adminSendPasswordReset,
+  adminVerifyUserEmail,
   createEvent,
   deleteEvent,
+  fetchAdminUsers,
+  fetchManagers,
   fetchSmtpStatus,
+  reassignEventOwner,
   resetGlobalBrandLogo,
   resetManagerBrandLogo,
   uploadGlobalBrandLogo,
@@ -124,12 +138,57 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
   const [copiedDirectPass, setCopiedDirectPass] = useState(false);
   const [copiedShareMsg, setCopiedShareMsg] = useState(false);
 
+  // Directorio de usuarios asistentes registrados (solo admin)
+  const [registeredUsers, setRegisteredUsers] = useState<AdminRegisteredUser[]>([]);
+  const [usersSearch, setUsersSearch] = useState('');
+  const [loadingUsers, setLoadingUsers] = useState(false);
+  const [busyUserId, setBusyUserId] = useState<number | null>(null);
+
+  // Reasignación de propietario de un evento (solo admin)
+  const [managersList, setManagersList] = useState<ManagerAccount[]>([]);
+  const [managersRefreshTick, setManagersRefreshTick] = useState(0);
+  const [reassignTarget, setReassignTarget] = useState<EventItem | null>(null);
+  const [reassignOwnerId, setReassignOwnerId] = useState<string>('');
+  const [reassigning, setReassigning] = useState(false);
+  const [reassignError, setReassignError] = useState<string | null>(null);
+
+  const loadRegisteredUsers = React.useCallback(async (searchTerm = '') => {
+    setLoadingUsers(true);
+    try {
+      const res = await fetchAdminUsers(searchTerm);
+      setRegisteredUsers(res.users);
+    } catch {
+      // ignore
+    } finally {
+      setLoadingUsers(false);
+    }
+  }, []);
+
+  const loadManagersList = React.useCallback(async () => {
+    try {
+      const res = await fetchManagers();
+      setManagersList(res.managers);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
     if (!isAdmin) return;
     fetchSmtpStatus()
       .then((res) => setSmtpStatus(res))
       .catch(() => {});
-  }, [isAdmin]);
+    void loadRegisteredUsers('');
+    void loadManagersList();
+  }, [isAdmin, loadRegisteredUsers, loadManagersList]);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    const t = window.setTimeout(() => {
+      void loadRegisteredUsers(usersSearch);
+    }, 250);
+    return () => window.clearTimeout(t);
+  }, [isAdmin, usersSearch, loadRegisteredUsers]);
 
   const effectiveOrgLogo =
     (!isAdmin && managerAccount?.logo_data_url) || globalLogoUrl || DEFAULT_LOGO_URL;
@@ -241,6 +300,81 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
       });
     } finally {
       setSendingReset(false);
+    }
+  }
+
+  async function handleQuickRegenerateForUser(u: AdminRegisteredUser) {
+    setBusyUserId(u.id);
+    setResetResult(null);
+    setCopiedDirectPass(false);
+    setCopiedShareMsg(false);
+    try {
+      const res = await adminRegenerateUserPassword(u.email, '');
+      setUserPassMode('direct');
+      setResetEmail(u.email);
+      setResetResult({
+        type: 'success',
+        message: res.message,
+        newPassword: res.newPassword,
+        shareMessage: res.shareMessage,
+      });
+    } catch (err) {
+      setResetResult({
+        type: 'error',
+        message:
+          err instanceof Error ? err.message : 'No se pudo regenerar la contraseña del usuario.',
+      });
+    } finally {
+      setBusyUserId(null);
+    }
+  }
+
+  async function handleManualVerifyUser(u: AdminRegisteredUser) {
+    setBusyUserId(u.id);
+    setResetResult(null);
+    try {
+      const res = await adminVerifyUserEmail(u.id);
+      setRegisteredUsers((prev) => prev.map((item) => (item.id === u.id ? res.user : item)));
+      setResetResult({
+        type: 'success',
+        message: res.message,
+      });
+    } catch (err) {
+      setResetResult({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'No se pudo verificar la cuenta.',
+      });
+    } finally {
+      setBusyUserId(null);
+    }
+  }
+
+  function openReassignModal(ev: EventItem) {
+    setReassignTarget(ev);
+    setReassignOwnerId(ev.owner_manager_id ? String(ev.owner_manager_id) : '');
+    setReassignError(null);
+    void loadManagersList();
+  }
+
+  async function handleConfirmReassign(e: React.FormEvent) {
+    e.preventDefault();
+    if (!reassignTarget) return;
+    setReassigning(true);
+    setReassignError(null);
+    try {
+      const targetId = reassignOwnerId ? Number.parseInt(reassignOwnerId, 10) : null;
+      const res = await reassignEventOwner(reassignTarget.slug, targetId);
+      setReassignTarget(null);
+      setAdminCredsNotice(
+        `Evento "${res.event.titulo}" reasignado correctamente a @${res.event.organizer_username || managerAccount?.username || 'admin'}.`
+      );
+      await onEventsChanged();
+      setManagersRefreshTick((v) => v + 1);
+      await loadManagersList();
+    } catch (err) {
+      setReassignError(err instanceof Error ? err.message : 'No se pudo reasignar el evento.');
+    } finally {
+      setReassigning(false);
     }
   }
 
@@ -636,9 +770,20 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                               {ev.titulo}
                             </h4>
                             {isAdmin && (ev.organizer_username || ev.owner_username) && (
-                              <span className="text-[11px] font-semibold text-brand-accent">
-                                Organiza: @{ev.organizer_username || ev.owner_username}
-                              </span>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                                <span className="text-[11px] font-semibold text-brand-accent">
+                                  Organiza: @{ev.organizer_username || ev.owner_username}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => openReassignModal(ev)}
+                                  title="Transferir este evento a otro organizador o al administrador"
+                                  className="inline-flex items-center gap-1 rounded-md border border-line bg-bg px-1.5 py-0.5 text-[10px] font-bold text-muted transition hover:border-brand-accent/40 hover:text-brand-accent"
+                                >
+                                  <ArrowLeftRight className="h-2.5 w-2.5" />
+                                  Reasignar
+                                </button>
+                              </div>
                             )}
                           </div>
                         </div>
@@ -771,7 +916,15 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
         </section>
 
         {/* Gestión de Gestores / Organizadores (SOLO ADMIN) */}
-        {isAdmin && <ManagersSection onManagersChanged={onEventsChanged} />}
+        {isAdmin && (
+          <ManagersSection
+            refreshTrigger={managersRefreshTick}
+            onManagersChanged={async () => {
+              await onEventsChanged();
+              await loadManagersList();
+            }}
+          />
+        )}
 
         {/* Etiquetas personalizadas permanentes (propias de admin o del gestor) */}
         <TagsManagerSection tags={customTags} onTagsChanged={onTagsChanged} />
@@ -1067,6 +1220,138 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                 )}
               </div>
             )}
+
+            {/* Buscador y listado de usuarios asistentes registrados */}
+            <div className="mt-6 border-t border-line pt-5">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <h4 className="flex items-center gap-1.5 text-sm font-bold text-ink">
+                    <Users className="h-4 w-4 text-brand-accent" />
+                    Usuarios asistentes registrados ({registeredUsers.length})
+                  </h4>
+                  <p className="mt-0.5 text-xs text-muted">
+                    Busca cualquier cuenta por correo para verificarla manualmente o regenerarle la
+                    contraseña en un clic sin enviar correo.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1 sm:w-64">
+                    <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-muted" />
+                    <input
+                      type="search"
+                      value={usersSearch}
+                      onChange={(e) => setUsersSearch(e.target.value)}
+                      placeholder="Buscar por correo..."
+                      className="w-full rounded-xl border border-line bg-bg py-2 pr-3 pl-9 text-xs text-ink placeholder:text-muted/70 focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={loadingUsers}
+                    onClick={() => void loadRegisteredUsers(usersSearch)}
+                    title="Actualizar listado de usuarios"
+                    className="rounded-xl border border-line bg-bg p-2 text-muted hover:bg-brand-soft hover:text-ink disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-4 w-4 ${loadingUsers ? 'animate-spin' : ''}`} />
+                  </button>
+                </div>
+              </div>
+
+              {loadingUsers && registeredUsers.length === 0 ? (
+                <div className="mt-3 flex items-center justify-center gap-2 rounded-xl border border-line bg-bg py-6 text-xs text-muted">
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin text-brand-accent" />
+                  Cargando usuarios registrados...
+                </div>
+              ) : registeredUsers.length === 0 ? (
+                <p className="mt-3 rounded-xl border border-dashed border-line bg-bg px-4 py-5 text-center text-xs text-muted">
+                  {usersSearch.trim()
+                    ? `No se encontraron cuentas con "${usersSearch.trim()}".`
+                    : 'Todavía no hay asistentes registrados en el portal "Mis Entradas".'}
+                </p>
+              ) : (
+                <div className="mt-3 overflow-x-auto rounded-xl border border-line bg-bg">
+                  <table className="w-full min-w-[620px] border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-line bg-surface font-bold tracking-wider text-muted uppercase">
+                        <th className="px-3.5 py-2.5">Correo del asistente</th>
+                        <th className="px-3.5 py-2.5">Estado</th>
+                        <th className="px-3.5 py-2.5">Entradas</th>
+                        <th className="px-3.5 py-2.5 text-right">Acciones rápidas</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line">
+                      {registeredUsers.map((u) => {
+                        const isBusy = busyUserId === u.id;
+                        return (
+                          <tr key={u.id} className="hover:bg-brand-soft/30">
+                            <td className="px-3.5 py-2.5">
+                              <p className="font-mono font-bold text-ink">{u.email}</p>
+                              {u.created_at && (
+                                <p className="text-[11px] text-muted">
+                                  Alta: {u.created_at.slice(0, 10)}
+                                </p>
+                              )}
+                            </td>
+                            <td className="px-3.5 py-2.5">
+                              {u.email_verified ? (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-sem-valid/15 px-2.5 py-0.5 font-bold text-sem-valid">
+                                  <BadgeCheck className="h-3.5 w-3.5" />
+                                  Verificado
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-sem-warn/15 px-2.5 py-0.5 font-bold text-sem-warn">
+                                  Sin verificar
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3.5 py-2.5 font-mono font-semibold text-ink">
+                              {u.tickets_count}
+                            </td>
+                            <td className="px-3.5 py-2.5 text-right">
+                              <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                                {!u.email_verified && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void handleManualVerifyUser(u)}
+                                    title="Verificar cuenta manualmente para que pueda ver sus entradas al instante"
+                                    className="inline-flex items-center gap-1 rounded-lg border border-sem-valid/40 bg-sem-valid/12 px-2.5 py-1.5 font-bold text-sem-valid hover:bg-sem-valid/20 disabled:opacity-50"
+                                  >
+                                    <BadgeCheck className="h-3.5 w-3.5" />
+                                    Verificar cuenta
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleQuickRegenerateForUser(u)}
+                                  title="Generar contraseña nueva automáticamente sin enviar correo"
+                                  className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 font-bold text-ink hover:bg-brand-soft disabled:opacity-50"
+                                >
+                                  <Wand2 className="h-3.5 w-3.5 text-brand-accent" />
+                                  Regenerar clave
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setResetEmail(u.email);
+                                    setUserPassMode('direct');
+                                  }}
+                                  className="rounded-lg border border-line bg-surface px-2 py-1.5 font-semibold text-muted hover:bg-brand-soft hover:text-ink"
+                                >
+                                  Elegir
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
           </section>
         )}
       </main>
@@ -1100,6 +1385,93 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
           }}
           onClose={() => setShowChangePasswordModal(false)}
         />
+      )}
+
+      {/* Modal para reasignar propietario de un evento (SOLO ADMIN) */}
+      {isAdmin && reassignTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Reasignar propietario del evento"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-line bg-surface p-6 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="rounded-xl bg-brand-soft p-2.5 text-brand-accent">
+                  <ArrowLeftRight className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold text-ink">Reasignar propietario</h3>
+                  <p className="text-xs text-muted">Evento: {reassignTarget.titulo}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReassignTarget(null)}
+                className="rounded-lg p-1 text-muted hover:bg-brand-soft hover:text-ink"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <p className="mt-3 text-xs leading-relaxed text-muted">
+              Transfiere este evento a otro organizador o devuélvelo al administrador principal sin
+              perder asistentes ni escaneos. El nuevo organizador aparecerá automáticamente en las
+              entradas y en su panel.
+            </p>
+
+            <form onSubmit={handleConfirmReassign} className="mt-4 space-y-4">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-muted">
+                  Nuevo propietario del evento
+                </label>
+                <select
+                  value={reassignOwnerId}
+                  onChange={(e) => setReassignOwnerId(e.target.value)}
+                  className="w-full rounded-xl border border-line bg-bg px-3.5 py-2.5 text-sm font-semibold text-ink focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
+                >
+                  <option value="">
+                    Administrador principal (@{managerAccount?.username || 'admin'})
+                  </option>
+                  {managersList.map((m) => (
+                    <option key={m.id} value={String(m.id)}>
+                      @{m.username} · {m.display_name} ({m.events_count}/
+                      {m.max_events > 0 ? m.max_events : '∞'} ev.)
+                      {!m.active ? ' [Revocado]' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {reassignError && (
+                <div className="flex items-start gap-2 rounded-xl border border-sem-invalid/30 bg-sem-invalid/10 px-3 py-2 text-xs font-semibold text-sem-invalid">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{reassignError}</span>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={reassigning}
+                  onClick={() => setReassignTarget(null)}
+                  className="rounded-xl border border-line bg-bg px-4 py-2 text-sm font-semibold text-ink hover:bg-brand-soft"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={reassigning}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-brand px-4 py-2 text-sm font-bold text-on-brand hover:bg-brand-hover disabled:opacity-50"
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  {reassigning ? 'Transfiriendo...' : 'Guardar propietario'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
 
       {/* Modal de confirmación para eliminar un evento */}

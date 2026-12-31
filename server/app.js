@@ -38,6 +38,7 @@ import {
   findEventByAccessPassword,
   createEvent,
   updateEventBySlug,
+  reassignEventOwner,
   deleteEventBySlug,
   listAttendees,
   getAllAttendees,
@@ -61,6 +62,8 @@ import {
   verifyPasswordResetToken,
   consumeResetTokenAndUpdatePassword,
   adminRegenerateUserPassword,
+  listRegisteredUsers,
+  adminVerifyUserEmail,
   getUserTicketsByEmail,
   getUserSingleTicket,
 } from './db.js';
@@ -926,6 +929,33 @@ app.get('/api/admin/smtp-status', requireAuth, requireAdmin, (_req, res) => {
   });
 });
 
+app.get('/api/admin/users', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const search = String(req.query.search || '');
+    const users = await listRegisteredUsers(search);
+    res.json({ users });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Error al cargar los usuarios registrados.' });
+  }
+});
+
+app.post('/api/admin/users/:id/verify', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const verified = await adminVerifyUserEmail(req.params.id);
+    if (!verified) {
+      res.status(404).json({ error: 'Usuario asistente no encontrado.' });
+      return;
+    }
+    res.json({
+      ok: true,
+      user: verified,
+      message: `Cuenta ${verified.email} verificada manualmente. Ya puede ver y descargar sus entradas.`,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'No se pudo verificar la cuenta.' });
+  }
+});
+
 app.post('/api/admin/regenerate-user-password', requireAuth, requireAdmin, async (req, res) => {
   try {
     const email = req.body?.email;
@@ -1346,6 +1376,25 @@ app.put('/api/events/:slug', requireAuth, resolveEventMiddleware, async (req, re
     res.status(400).json({ error: err.message || 'Error al actualizar el evento.' });
   }
 });
+
+app.patch(
+  '/api/events/:slug/owner',
+  requireAuth,
+  requireAdmin,
+  resolveEventMiddleware,
+  async (req, res) => {
+    try {
+      const updated = await reassignEventOwner(req.event.slug, req.body?.owner_manager_id ?? null);
+      if (!updated) {
+        res.status(404).json({ error: 'Evento no encontrado.' });
+        return;
+      }
+      res.json({ ok: true, event: updated });
+    } catch (err) {
+      res.status(400).json({ error: err.message || 'No se pudo reasignar el evento.' });
+    }
+  }
+);
 
 app.delete(
   '/api/events/:slug',

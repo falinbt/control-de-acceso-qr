@@ -38,9 +38,13 @@ function generateTempPassword(): string {
 
 interface ManagersSectionProps {
   onManagersChanged?: () => Promise<void> | void;
+  refreshTrigger?: number;
 }
 
-export const ManagersSection: React.FC<ManagersSectionProps> = ({ onManagersChanged }) => {
+export const ManagersSection: React.FC<ManagersSectionProps> = ({
+  onManagersChanged,
+  refreshTrigger = 0,
+}) => {
   const [managers, setManagers] = useState<ManagerAccount[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -87,7 +91,7 @@ export const ManagersSection: React.FC<ManagersSectionProps> = ({ onManagersChan
 
   useEffect(() => {
     void loadManagers();
-  }, [loadManagers]);
+  }, [loadManagers, refreshTrigger]);
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();

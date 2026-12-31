@@ -5,31 +5,9 @@ import { getAppPassword } from '../auth.js';
 const P256_ORDER = BigInt('0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551');
 
 let cachedKeyPair = null;
+let cachedLegacyKeyPair = null;
 
-/**
- * Construye o carga el par de claves ECDSA P-256 (ES256):
- * - Si QR_SIGNING_PRIVATE_KEY (PEM PKCS8 o SEC1) está definida en .env, la usa directamente.
- * - Si no está definida, deriva una clave privada P-256 determinista a partir de SESSION_SECRET
- *   para que todas las instancias serverless (Vercel) compartan exactamente la misma clave.
- */
-function getSigningKeyPair() {
-  if (cachedKeyPair) return cachedKeyPair;
-
-  const envPem = process.env.QR_SIGNING_PRIVATE_KEY?.trim();
-  if (envPem) {
-    const normalizedPem = envPem.replace(/\\n/g, '\n');
-    const privateKey = crypto.createPrivateKey(normalizedPem);
-    const publicKey = crypto.createPublicKey(privateKey);
-    const publicJwk = publicKey.export({ format: 'jwk' });
-    cachedKeyPair = { privateKey, publicKey, publicJwk };
-    return cachedKeyPair;
-  }
-
-  // Derivación determinista segura para desarrollo / despliegue sin clave PEM explícita
-  const seedMaterial =
-    process.env.SESSION_SECRET?.trim() ||
-    `${getAppPassword()}::${process.env.TURSO_AUTH_TOKEN?.trim() || 'dev-qr-es256-salt'}`;
-
+function deriveP256KeyPairFromSeed(seedMaterial) {
   const hash = crypto
     .createHash('sha256')
     .update(`qr-es256-private-key-v1::${seedMaterial}`)
@@ -64,7 +42,41 @@ function getSigningKeyPair() {
     key_ops: ['verify'],
   };
 
-  cachedKeyPair = { privateKey, publicKey, publicJwk };
+  return { privateKey, publicKey, publicJwk };
+}
+
+function getLegacySigningKeyPair() {
+  if (cachedLegacyKeyPair) return cachedLegacyKeyPair;
+  const legacySeed = `${getAppPassword()}::${process.env.TURSO_AUTH_TOKEN?.trim() || 'dev-qr-es256-salt'}`;
+  cachedLegacyKeyPair = deriveP256KeyPairFromSeed(legacySeed);
+  return cachedLegacyKeyPair;
+}
+
+/**
+ * Construye o carga el par de claves ECDSA P-256 (ES256):
+ * - Si QR_SIGNING_PRIVATE_KEY (PEM PKCS8 o SEC1) está definida en .env, la usa directamente.
+ * - Si no está definida, deriva una clave privada P-256 determinista a partir de SESSION_SECRET
+ *   para que todas las instancias serverless (Vercel) compartan exactamente la misma clave.
+ */
+function getSigningKeyPair() {
+  if (cachedKeyPair) return cachedKeyPair;
+
+  const envPem = process.env.QR_SIGNING_PRIVATE_KEY?.trim();
+  if (envPem) {
+    const normalizedPem = envPem.replace(/\\n/g, '\n');
+    const privateKey = crypto.createPrivateKey(normalizedPem);
+    const publicKey = crypto.createPublicKey(privateKey);
+    const publicJwk = publicKey.export({ format: 'jwk' });
+    cachedKeyPair = { privateKey, publicKey, publicJwk };
+    return cachedKeyPair;
+  }
+
+  // Derivación determinista segura para desarrollo / despliegue sin clave PEM explícita
+  const seedMaterial =
+    process.env.SESSION_SECRET?.trim() ||
+    `${getAppPassword()}::${process.env.TURSO_AUTH_TOKEN?.trim() || 'dev-qr-es256-salt'}`;
+
+  cachedKeyPair = deriveP256KeyPairFromSeed(seedMaterial);
   return cachedKeyPair;
 }
 
@@ -137,12 +149,23 @@ export function parseAndVerifyQrInput(rawInput, expectedEventId = null) {
     const { publicKey } = getSigningKeyPair();
     const signingInput = `QR1.${payloadB64}`;
     const sigBuf = Buffer.from(sigB64, 'base64url');
-    const isValidSig = crypto.verify(
+    let isValidSig = crypto.verify(
       'sha256',
       Buffer.from(signingInput, 'utf8'),
       { key: publicKey, dsaEncoding: 'ieee-p1363' },
       sigBuf
     );
+
+    // Retrocompatibilidad para QR impresos antes de definir SESSION_SECRET
+    if (!isValidSig && process.env.SESSION_SECRET?.trim() && !process.env.QR_SIGNING_PRIVATE_KEY?.trim()) {
+      const legacy = getLegacySigningKeyPair();
+      isValidSig = crypto.verify(
+        'sha256',
+        Buffer.from(signingInput, 'utf8'),
+        { key: legacy.publicKey, dsaEncoding: 'ieee-p1363' },
+        sigBuf
+      );
+    }
 
     if (!isValidSig) {
       return { signed: true, valid: false, code: trimmed, reason: 'INVALID_SIGNATURE' };

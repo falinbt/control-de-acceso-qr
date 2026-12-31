@@ -13,6 +13,7 @@ import type {
   ScanResponse,
   StatusFilter,
   Stats,
+  AdminRegisteredUser,
   Attendee,
   TagTone,
   TimeWindowRule,
@@ -386,6 +387,30 @@ export async function fetchSmtpStatus(): Promise<{ configured: boolean; sender: 
   return handleJson(res);
 }
 
+export async function fetchAdminUsers(
+  search = ''
+): Promise<{ users: AdminRegisteredUser[] }> {
+  const params = new URLSearchParams();
+  if (search.trim()) params.set('search', search.trim());
+  const qs = params.toString();
+  const res = await fetch(`/api/admin/users${qs ? `?${qs}` : ''}`, {
+    credentials: 'same-origin',
+  });
+  return handleJson(res);
+}
+
+export async function adminVerifyUserEmail(userId: number): Promise<{
+  ok: boolean;
+  user: AdminRegisteredUser;
+  message: string;
+}> {
+  const res = await fetch(`/api/admin/users/${userId}/verify`, {
+    method: 'POST',
+    credentials: 'same-origin',
+  });
+  return handleJson(res);
+}
+
 export async function adminRegenerateUserPassword(
   email: string,
   password = ''
@@ -517,6 +542,19 @@ export async function updateEvent(
     body: JSON.stringify(settings),
   });
   return handleJson<{ ok: boolean; event: EventItem }>(res);
+}
+
+export async function reassignEventOwner(
+  slug: string,
+  ownerManagerId: number | null
+): Promise<{ ok: boolean; event: EventItem }> {
+  const res = await fetch(`/api/events/${encodeURIComponent(slug)}/owner`, {
+    method: 'PATCH',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ owner_manager_id: ownerManagerId }),
+  });
+  return handleJson(res);
 }
 
 export async function deleteEvent(slug: string): Promise<{ ok: boolean }> {

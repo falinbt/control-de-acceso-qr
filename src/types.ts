@@ -268,5 +268,13 @@ export interface UserTicketsResponse {
   };
 }
 
+export interface AdminRegisteredUser {
+  id: number;
+  email: string;
+  email_verified: boolean;
+  created_at: string;
+  tickets_count: number;
+}
+
 export type TabId = 'gestion' | 'imprimir' | 'escaner';
 export type StatusFilter = 'all' | 'pending' | 'entered';

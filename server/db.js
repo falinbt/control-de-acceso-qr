@@ -1678,6 +1678,38 @@ export async function updateEventBySlug(
   return getEventBySlug(existing.slug, true);
 }
 
+export async function reassignEventOwner(slug, targetOwnerManagerId) {
+  await ensureSchema();
+  const db = getDb();
+  const existing = await getEventBySlug(slug, false);
+  if (!existing) return null;
+
+  let nextOwnerId = null;
+  if (
+    targetOwnerManagerId !== null &&
+    targetOwnerManagerId !== undefined &&
+    String(targetOwnerManagerId).trim() !== '' &&
+    Number(targetOwnerManagerId) !== 0
+  ) {
+    const parsed = Number(targetOwnerManagerId);
+    if (!Number.isInteger(parsed) || parsed < 1) {
+      throw new Error('Identificador de organizador no válido.');
+    }
+    const targetManager = await findManagerById(parsed);
+    if (!targetManager) {
+      throw new Error('El organizador seleccionado no existe.');
+    }
+    nextOwnerId = targetManager.id;
+  }
+
+  await db.execute({
+    sql: `UPDATE events SET owner_manager_id = ? WHERE id = ?`,
+    args: [nextOwnerId, existing.id],
+  });
+
+  return getEventBySlug(existing.slug, true);
+}
+
 export async function deleteEventBySlug(slug) {
   await ensureSchema();
   const db = getDb();
@@ -3474,6 +3506,82 @@ export async function adminRegenerateUserPassword(rawEmail, rawCustomPassword = 
     id: user.id,
     email: user.email,
     newPassword,
+  };
+}
+
+export async function listRegisteredUsers(search = '') {
+  await ensureSchema();
+  const db = getDb();
+  const q = String(search ?? '').trim().toLowerCase();
+
+  let res;
+  if (q) {
+    res = await db.execute({
+      sql: `
+        SELECT
+          u.id,
+          u.email,
+          u.email_verified,
+          u.created_at,
+          (SELECT COUNT(*) FROM attendees a WHERE LOWER(TRIM(a.email)) = LOWER(u.email)) AS tickets_count
+        FROM users u
+        WHERE LOWER(u.email) LIKE ?
+        ORDER BY u.id DESC
+        LIMIT 200
+      `,
+      args: [`%${q}%`],
+    });
+  } else {
+    res = await db.execute(`
+      SELECT
+        u.id,
+        u.email,
+        u.email_verified,
+        u.created_at,
+        (SELECT COUNT(*) FROM attendees a WHERE LOWER(TRIM(a.email)) = LOWER(u.email)) AS tickets_count
+      FROM users u
+      ORDER BY u.id DESC
+      LIMIT 200
+    `);
+  }
+
+  return res.rows.map((r) => ({
+    id: Number(r.id),
+    email: String(r.email ?? ''),
+    email_verified: Number(r.email_verified) === 1,
+    created_at: String(r.created_at ?? ''),
+    tickets_count: Number(r.tickets_count ?? 0),
+  }));
+}
+
+export async function adminVerifyUserEmail(userId) {
+  await ensureSchema();
+  const db = getDb();
+  const uid = Number(userId);
+  if (!Number.isInteger(uid) || uid < 1) return null;
+
+  const user = await findUserById(uid);
+  if (!user) return null;
+
+  await db.batch(
+    [
+      { sql: `UPDATE users SET email_verified = 1 WHERE id = ?`, args: [uid] },
+      { sql: `UPDATE email_verification_tokens SET used = 1 WHERE user_id = ? AND used = 0`, args: [uid] },
+    ],
+    'write'
+  );
+
+  const countRes = await db.execute({
+    sql: `SELECT COUNT(*) AS cnt FROM attendees WHERE LOWER(TRIM(email)) = LOWER(?)`,
+    args: [user.email],
+  });
+
+  return {
+    id: user.id,
+    email: user.email,
+    email_verified: true,
+    created_at: user.created_at,
+    tickets_count: Number(countRes.rows[0]?.cnt ?? 0),
   };
 }
 

@@ -18,21 +18,29 @@ export function getAppPassword() {
   return 'admin';
 }
 
-function getSigningSecret() {
-  const dedicated = process.env.SESSION_SECRET?.trim();
-  if (dedicated) {
-    return crypto.createHash('sha256').update(`session-v2::${dedicated}`).digest();
-  }
+function getLegacySigningSecret() {
   const password = getAppPassword();
   const salt = process.env.TURSO_AUTH_TOKEN?.trim() || 'dev-local-only-salt';
   return crypto.createHash('sha256').update(`${password}::${salt}`).digest();
 }
 
-function getEncryptionKey() {
+function getSigningSecret() {
+  const dedicated = process.env.SESSION_SECRET?.trim();
+  if (dedicated) {
+    return crypto.createHash('sha256').update(`session-v2::${dedicated}`).digest();
+  }
+  return getLegacySigningSecret();
+}
+
+function deriveEncryptionKey(secretBuf) {
   return crypto
     .createHash('sha256')
-    .update(Buffer.concat([Buffer.from('event-pass-enc-v1::'), getSigningSecret()]))
+    .update(Buffer.concat([Buffer.from('event-pass-enc-v1::'), secretBuf]))
     .digest();
+}
+
+function getEncryptionKey() {
+  return deriveEncryptionKey(getSigningSecret());
 }
 
 /** Cifra contraseñas de puerta en reposo con AES-256-GCM */
@@ -46,28 +54,46 @@ export function encryptAtRest(plainText) {
   return `enc:v1:${iv.toString('base64url')}.${tag.toString('base64url')}.${encrypted.toString('base64url')}`;
 }
 
+function decryptWithKey(ivB64, tagB64, dataB64, keyBuf) {
+  const decipher = crypto.createDecipheriv(
+    'aes-256-gcm',
+    keyBuf,
+    Buffer.from(ivB64, 'base64url')
+  );
+  decipher.setAuthTag(Buffer.from(tagB64, 'base64url'));
+  const decrypted = Buffer.concat([
+    decipher.update(Buffer.from(dataB64, 'base64url')),
+    decipher.final(),
+  ]);
+  return decrypted.toString('utf8');
+}
+
 export function decryptAtRest(storedValue) {
   const raw = String(storedValue ?? '').trim();
   if (!raw) return '';
   if (!raw.startsWith('enc:v1:')) {
     return raw;
   }
+  const body = raw.slice('enc:v1:'.length);
+  const [ivB64, tagB64, dataB64] = body.split('.');
+  if (!ivB64 || !tagB64 || !dataB64) return '';
+
   try {
-    const body = raw.slice('enc:v1:'.length);
-    const [ivB64, tagB64, dataB64] = body.split('.');
-    if (!ivB64 || !tagB64 || !dataB64) return '';
-    const decipher = crypto.createDecipheriv(
-      'aes-256-gcm',
-      getEncryptionKey(),
-      Buffer.from(ivB64, 'base64url')
-    );
-    decipher.setAuthTag(Buffer.from(tagB64, 'base64url'));
-    const decrypted = Buffer.concat([
-      decipher.update(Buffer.from(dataB64, 'base64url')),
-      decipher.final(),
-    ]);
-    return decrypted.toString('utf8');
+    return decryptWithKey(ivB64, tagB64, dataB64, getEncryptionKey());
   } catch {
+    // Retrocompatibilidad al activar SESSION_SECRET por primera vez sobre contraseñas cifradas antes
+    if (process.env.SESSION_SECRET?.trim()) {
+      try {
+        return decryptWithKey(
+          ivB64,
+          tagB64,
+          dataB64,
+          deriveEncryptionKey(getLegacySigningSecret())
+        );
+      } catch {
+        return '';
+      }
+    }
     return '';
   }
 }
