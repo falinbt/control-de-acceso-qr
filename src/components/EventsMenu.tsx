@@ -26,6 +26,8 @@ import {
   Search,
   BadgeCheck,
   X,
+  PauseCircle,
+  PlayCircle,
 } from 'lucide-react';
 import type {
   AdminRegisteredUser,
@@ -33,6 +35,8 @@ import type {
   EventItem,
   LegalPageId,
   ManagerAccount,
+  StandbyPublicState,
+  StandbySettings,
 } from '../types';
 import {
   adminRegenerateUserPassword,
@@ -40,12 +44,14 @@ import {
   adminVerifyUserEmail,
   createEvent,
   deleteEvent,
+  fetchAdminStandby,
   fetchAdminUsers,
   fetchManagers,
   fetchSmtpStatus,
   reassignEventOwner,
   resetGlobalBrandLogo,
   resetManagerBrandLogo,
+  updateAdminStandby,
   uploadGlobalBrandLogo,
   uploadManagerBrandLogo,
 } from '../api';
@@ -57,6 +63,7 @@ import { TagsManagerSection } from './TagsManagerSection';
 import { BlacklistSection } from './BlacklistSection';
 import { ChangePasswordModal } from './ChangePasswordModal';
 import { AdminCredentialsModal } from './AdminCredentialsModal';
+import { StandbyModal } from './StandbyModal';
 import { ThemeToggle } from './ThemeToggle';
 import { LegalFooter } from './LegalFooter';
 
@@ -75,6 +82,8 @@ interface EventsMenuProps {
   onTagsChanged: () => Promise<void>;
   onSelectEvent: (slug: string) => void;
   onEventsChanged: () => Promise<void>;
+  standbyState?: StandbyPublicState | null;
+  onStandbyChanged?: (next: StandbyPublicState) => void;
   onLogout: () => void;
   onOpenLegal: (page: LegalPageId) => void;
 }
@@ -94,6 +103,8 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
   onTagsChanged,
   onSelectEvent,
   onEventsChanged,
+  standbyState,
+  onStandbyChanged,
   onLogout,
   onOpenLegal,
 }) => {
@@ -152,6 +163,20 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
   const [reassigning, setReassigning] = useState(false);
   const [reassignError, setReassignError] = useState<string | null>(null);
 
+  // Modo Standby / Mantenimiento temporal (solo admin)
+  const [standbyConfig, setStandbyConfig] = useState<StandbySettings | null>(null);
+  const [showStandbyModal, setShowStandbyModal] = useState(false);
+  const [togglingStandby, setTogglingStandby] = useState(false);
+
+  const loadStandbyConfig = React.useCallback(async () => {
+    try {
+      const res = await fetchAdminStandby();
+      setStandbyConfig(res.standby);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const loadRegisteredUsers = React.useCallback(async (searchTerm = '') => {
     setLoadingUsers(true);
     try {
@@ -180,7 +205,8 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
       .catch(() => {});
     void loadRegisteredUsers('');
     void loadManagersList();
-  }, [isAdmin, loadRegisteredUsers, loadManagersList]);
+    void loadStandbyConfig();
+  }, [isAdmin, loadRegisteredUsers, loadManagersList, loadStandbyConfig]);
 
   useEffect(() => {
     if (!isAdmin) return;
@@ -378,6 +404,25 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
     }
   }
 
+  async function handleQuickResumeFromStandby() {
+    setTogglingStandby(true);
+    try {
+      const res = await updateAdminStandby({ enabled: false });
+      setStandbyConfig(res.standby);
+      onStandbyChanged?.({
+        enabled: res.standby.enabled,
+        message: res.standby.message,
+        disabled_features: res.standby.disabled_features,
+        isExempt: true,
+      });
+      setAdminCredsNotice('Aplicación reactivada. Todas las funciones vuelven a estar operativas.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo reactivar la aplicación.');
+    } finally {
+      setTogglingStandby(false);
+    }
+  }
+
   async function handleSendPasswordReset(e: React.FormEvent) {
     e.preventDefault();
     const targetEmail = resetEmail.trim();
@@ -449,17 +494,36 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
 
           <div className="flex flex-wrap items-center gap-2">
             {isAdmin && (
-              <button
-                type="button"
-                onClick={() => {
-                  setAdminCredsNotice(null);
-                  setShowAdminCredsModal(true);
-                }}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-surface px-3 py-2 text-xs font-bold text-ink transition hover:bg-brand-soft"
-              >
-                <UserCog className="h-3.5 w-3.5 text-brand-accent" />
-                Mi usuario y clave
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void loadStandbyConfig();
+                    void loadManagersList();
+                    void loadRegisteredUsers('');
+                    setShowStandbyModal(true);
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                    standbyConfig?.enabled
+                      ? 'border-sem-warn bg-sem-warn/15 text-sem-warn hover:bg-sem-warn/25'
+                      : 'border-line bg-surface text-ink hover:bg-brand-soft'
+                  }`}
+                >
+                  <PauseCircle className="h-3.5 w-3.5" />
+                  {standbyConfig?.enabled ? 'Standby ACTIVO' : 'Modo Standby'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAdminCredsNotice(null);
+                    setShowAdminCredsModal(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-surface px-3 py-2 text-xs font-bold text-ink transition hover:bg-brand-soft"
+                >
+                  <UserCog className="h-3.5 w-3.5 text-brand-accent" />
+                  Mi usuario y clave
+                </button>
+              </>
             )}
             {!isAdmin && managerAccount && (
               <button
@@ -485,6 +549,62 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
       </header>
 
       <main className="mx-auto max-w-6xl space-y-6 px-4 py-8 sm:px-6 lg:px-8">
+        {/* Banner visible cuando el Modo Standby está activo (solo admin) */}
+        {isAdmin && standbyConfig?.enabled && (
+          <div className="flex flex-col gap-3 rounded-2xl border border-sem-warn/50 bg-sem-warn/12 p-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-3">
+              <div className="rounded-xl bg-sem-warn/20 p-2 text-sem-warn">
+                <PauseCircle className="h-5 w-5" />
+              </div>
+              <div>
+                <p className="text-sm font-extrabold text-ink">
+                  Modo Standby ACTIVO — La aplicación está pausada parcialmente/totalmente
+                </p>
+                <p className="mt-0.5 text-xs text-muted">
+                  {Object.values(standbyConfig.disabled_features).filter(Boolean).length} función(es)
+                  deshabilitada(s) · {standbyConfig.exempt_managers.length} organizador(es) y{' '}
+                  {standbyConfig.exempt_users.length} usuario(s) básico(s) excluidos · Tu cuenta
+                  maestra (@{managerAccount?.username || 'admin'}) sigue 100% operativa.
+                </p>
+              </div>
+            </div>
+            <div className="flex shrink-0 flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setShowStandbyModal(true)}
+                className="rounded-xl border border-line bg-bg px-3.5 py-2 text-xs font-bold text-ink hover:bg-brand-soft"
+              >
+                Configurar
+              </button>
+              <button
+                type="button"
+                disabled={togglingStandby}
+                onClick={() => void handleQuickResumeFromStandby()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-sem-valid px-3.5 py-2 text-xs font-bold text-white hover:opacity-90 disabled:opacity-50"
+              >
+                <PlayCircle className="h-4 w-4" />
+                {togglingStandby ? 'Reactivando...' : 'Reactivar app'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Aviso para organizadores no excluidos si solo la gestión está pausada */}
+        {!isAdmin &&
+          standbyState?.enabled &&
+          !standbyState.isExempt &&
+          standbyState.disabled_features?.organizer_panel && (
+            <div className="flex items-start gap-3 rounded-2xl border border-sem-warn/40 bg-sem-warn/12 p-4 text-sm">
+              <PauseCircle className="mt-0.5 h-5 w-5 shrink-0 text-sem-warn" />
+              <div>
+                <p className="font-bold text-ink">
+                  Creación y edición de eventos pausada temporalmente (Modo Standby)
+                </p>
+                <p className="mt-0.5 text-xs text-muted">{standbyState.message}</p>
+              </div>
+            </div>
+          )}
+
         {adminCredsNotice && (
           <div className="flex items-center justify-between gap-3 rounded-2xl border border-sem-valid/35 bg-sem-valid/10 px-4 py-3 text-sm font-semibold text-sem-valid">
             <span className="inline-flex items-center gap-2">
@@ -1357,6 +1477,32 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
       </main>
 
       <LegalFooter onOpenLegal={onOpenLegal} />
+
+      {/* Modal de configuración de Modo Standby (SOLO ADMIN) */}
+      {isAdmin && showStandbyModal && standbyConfig && (
+        <StandbyModal
+          initialSettings={standbyConfig}
+          adminUsername={managerAccount?.username || 'admin'}
+          managers={managersList}
+          registeredUsers={registeredUsers}
+          onSaved={(updated) => {
+            setStandbyConfig(updated);
+            onStandbyChanged?.({
+              enabled: updated.enabled,
+              message: updated.message,
+              disabled_features: updated.disabled_features,
+              isExempt: true,
+            });
+            setShowStandbyModal(false);
+            setAdminCredsNotice(
+              updated.enabled
+                ? 'Modo Standby activado correctamente. Tu cuenta maestra y los usuarios excluidos mantienen acceso.'
+                : 'Modo Standby desactivado. La aplicación vuelve a estar disponible con normalidad.'
+            );
+          }}
+          onClose={() => setShowStandbyModal(false)}
+        />
+      )}
 
       {/* Modal de cambio de usuario y contraseña del administrador principal */}
       {isAdmin && showAdminCredsModal && (

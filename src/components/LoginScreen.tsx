@@ -15,13 +15,14 @@ import {
   Check,
   ExternalLink,
   X,
+  PauseCircle,
 } from 'lucide-react';
 import {
   loginUserAccount,
   loginWithPassword,
   registerUserAccount,
 } from '../api';
-import type { AuthState, LegalPageId } from '../types';
+import type { AuthState, LegalPageId, StandbyPublicState } from '../types';
 import type { ThemePreference } from '../utils/theme';
 import { BrandLogo } from './BrandLogo';
 import { ThemeToggle } from './ThemeToggle';
@@ -30,6 +31,7 @@ import { LegalFooter } from './LegalFooter';
 interface LoginScreenProps {
   defaultMode?: 'attendee' | 'organizer';
   logoUrl?: string;
+  standby?: StandbyPublicState | null;
   themePreference: ThemePreference;
   onThemeChange: (next: ThemePreference) => void;
   onAuthenticated: (auth: AuthState) => void;
@@ -55,6 +57,7 @@ const REQUEST_BODY = [
 export const LoginScreen: React.FC<LoginScreenProps> = ({
   defaultMode = 'attendee',
   logoUrl,
+  standby,
   themePreference,
   onThemeChange,
   onAuthenticated,
@@ -188,6 +191,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         userEmail: null,
         emailVerified: true,
         manager: res.manager ?? null,
+        standby: res.standby,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Credenciales incorrectas.');
@@ -217,6 +221,19 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 : 'Acceso para organizadores, gestores autorizados y personal de puerta.'}
             </p>
           </div>
+
+          {standby?.enabled && (
+            <div className="mt-5 flex items-start gap-2.5 rounded-2xl border border-sem-warn/40 bg-sem-warn/12 px-4 py-3 text-left text-xs">
+              <PauseCircle className="mt-0.5 h-4 w-4 shrink-0 text-sem-warn" />
+              <div>
+                <p className="font-bold text-ink">Modo Standby / Mantenimiento activo</p>
+                <p className="mt-0.5 leading-relaxed text-muted">{standby.message}</p>
+                <p className="mt-1 text-[11px] font-semibold text-sem-warn">
+                  El administrador maestro y los usuarios autorizados pueden acceder con normalidad.
+                </p>
+              </div>
+            </div>
+          )}
 
           {mode === 'attendee' && (
             <div className="mt-7">

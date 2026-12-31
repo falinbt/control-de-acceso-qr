@@ -20,6 +20,8 @@ import type {
   EventSettings,
   LegalPageId,
   ManagerAccount,
+  StandbyFeatureKey,
+  StandbyPublicState,
   Stats,
   StatusFilter,
   TabId,
@@ -50,6 +52,7 @@ import { ResetPasswordScreen } from './components/ResetPasswordScreen';
 import { VerifyEmailScreen } from './components/VerifyEmailScreen';
 import { LegalPages } from './components/LegalPages';
 import { LegalFooter } from './components/LegalFooter';
+import { StandbyScreen } from './components/StandbyScreen';
 
 function getEventSlugFromPath(pathname: string): string | null {
   const match = pathname.match(/^\/evento\/([^/]+)\/?$/);
@@ -95,6 +98,7 @@ export function App() {
   const [allowedSlug, setAllowedSlug] = useState<string | null>(null);
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [managerAccount, setManagerAccount] = useState<ManagerAccount | null>(null);
+  const [standbyState, setStandbyState] = useState<StandbyPublicState | null>(null);
 
   // Etiquetas visuales permanentes del organizador
   const [customTags, setCustomTags] = useState<CustomTag[]>([]);
@@ -220,21 +224,25 @@ export function App() {
     setManagerAccount(null);
   }, []);
 
-  // Comprobar sesión inicial
-  useEffect(() => {
-    fetchAuthStatus()
+  // Comprobar sesión inicial y estado Standby
+  const refreshAuthAndStandby = useCallback(() => {
+    return fetchAuthStatus()
       .then((res) => {
         setAuthenticated(Boolean(res.authenticated));
         setAuthRole(res.role ?? null);
         setAllowedSlug(res.allowedSlug ?? null);
         setUserEmail(res.userEmail ?? null);
         setManagerAccount(res.manager ?? null);
+        setStandbyState(res.standby ?? null);
       })
       .catch(() => {
         handleUnauthorizedReset();
-      })
-      .finally(() => setAuthChecked(true));
+      });
   }, [handleUnauthorizedReset]);
+
+  useEffect(() => {
+    refreshAuthAndStandby().finally(() => setAuthChecked(true));
+  }, [refreshAuthAndStandby]);
 
   // Cargar catálogo permanente de etiquetas para staff
   const loadTags = useCallback(async () => {
@@ -503,21 +511,46 @@ export function App() {
     );
   }
 
+  function isFeaturePaused(featureKey: StandbyFeatureKey): boolean {
+    if (!standbyState?.enabled) return false;
+    if (authRole === 'admin' || standbyState.isExempt) return false;
+    return Boolean(standbyState.disabled_features?.[featureKey]);
+  }
+
   if (!authenticated) {
     return (
       <LoginScreen
         defaultMode={selectedSlug ? 'organizer' : 'attendee'}
         logoUrl={globalLogoUrl}
+        standby={standbyState}
         themePreference={themePreference}
         onThemeChange={setThemePreference}
-        onAuthenticated={handleAuthenticated}
+        onAuthenticated={(auth) => {
+          if (auth.standby) setStandbyState(auth.standby);
+          handleAuthenticated(auth);
+          void refreshAuthAndStandby();
+        }}
         onOpenLegal={navigateToLegal}
       />
     );
   }
 
-  // Portal de Asistentes ("Mis Entradas")
+  // Portal de Asistentes ("Mis Entradas") — bloqueado si Standby tiene user_portal pausado y el usuario no está excluido
   if (authRole === 'user' && userEmail) {
+    if (isFeaturePaused('user_portal')) {
+      return (
+        <StandbyScreen
+          title="Portal de entradas en mantenimiento"
+          message={standbyState!.message}
+          logoUrl={globalLogoUrl}
+          themePreference={themePreference}
+          onThemeChange={setThemePreference}
+          onRetry={() => void refreshAuthAndStandby()}
+          onLogout={handleLogout}
+          onOpenLegal={navigateToLegal}
+        />
+      );
+    }
     return (
       <UserPortal
         userEmail={userEmail}
@@ -526,6 +559,26 @@ export function App() {
         onThemeChange={setThemePreference}
         onLogout={handleLogout}
         onUnauthorized={handleUnauthorizedReset}
+        onOpenLegal={navigateToLegal}
+      />
+    );
+  }
+
+  // Si todas las funciones de organizador/puerta están pausadas y no es admin ni excluido -> pantalla completa Standby
+  if (
+    isFeaturePaused('organizer_panel') &&
+    isFeaturePaused('door_scanner') &&
+    isFeaturePaused('ticket_printing')
+  ) {
+    return (
+      <StandbyScreen
+        title="Panel de organizador en mantenimiento"
+        message={standbyState!.message}
+        logoUrl={globalLogoUrl}
+        themePreference={themePreference}
+        onThemeChange={setThemePreference}
+        onRetry={() => void refreshAuthAndStandby()}
+        onLogout={handleLogout}
         onOpenLegal={navigateToLegal}
       />
     );
@@ -562,6 +615,8 @@ export function App() {
         onTagsChanged={loadTags}
         onSelectEvent={navigateToEvent}
         onEventsChanged={loadEventsList}
+        standbyState={standbyState}
+        onStandbyChanged={(next) => setStandbyState(next)}
         onLogout={handleLogout}
         onOpenLegal={navigateToLegal}
       />
@@ -765,58 +820,82 @@ export function App() {
       </header>
 
       <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8 print:m-0 print:max-w-none print:p-0">
-        {activeTab === 'gestion' && (
-          <GestionTab
-            eventSlug={selectedSlug}
-            currentEvent={currentEvent}
-            attendees={attendees}
-            customTags={customTags}
-            canManageTags={isOrganizer}
-            stats={stats}
-            search={search}
-            statusFilter={statusFilter}
-            loading={loadingAttendees}
-            onSearchChange={setSearch}
-            onStatusFilterChange={setStatusFilter}
-            onDataChanged={refreshEverything}
-            onTagsChanged={loadTags}
-            onEventUpdated={(updated) => setCurrentEvent(updated)}
-          />
-        )}
+        {activeTab === 'gestion' &&
+          (isFeaturePaused('organizer_panel') ? (
+            <StandbyScreen
+              inline
+              title="Gestión y Excel en pausa temporal"
+              message={standbyState!.message}
+              onRetry={() => void refreshAuthAndStandby()}
+            />
+          ) : (
+            <GestionTab
+              eventSlug={selectedSlug}
+              currentEvent={currentEvent}
+              attendees={attendees}
+              customTags={customTags}
+              canManageTags={isOrganizer}
+              stats={stats}
+              search={search}
+              statusFilter={statusFilter}
+              loading={loadingAttendees}
+              onSearchChange={setSearch}
+              onStatusFilterChange={setStatusFilter}
+              onDataChanged={refreshEverything}
+              onTagsChanged={loadTags}
+              onEventUpdated={(updated) => setCurrentEvent(updated)}
+            />
+          ))}
 
-        {activeTab === 'imprimir' && (
-          <ImprimirTab
-            eventSlug={selectedSlug}
-            attendees={allAttendees}
-            eventSettings={eventSettings}
-            eventLogoUrl={activeEventLogo}
-            hasEventCustomLogo={Boolean(currentEvent?.logo_data_url)}
-            organizerUsername={currentEvent?.organizer_username}
-            onEventSettingsChange={(next) => {
-              setEventSettings(next);
-              if (next.titulo.trim()) {
-                document.title = `${next.titulo.trim()} · Control de Acceso QR`;
-              }
-            }}
-            onEventUpdated={(updatedEvent) => {
-              setCurrentEvent(updatedEvent);
-            }}
-          />
-        )}
+        {activeTab === 'imprimir' &&
+          (isFeaturePaused('ticket_printing') ? (
+            <StandbyScreen
+              inline
+              title="Impresión y descarga de entradas en pausa temporal"
+              message={standbyState!.message}
+              onRetry={() => void refreshAuthAndStandby()}
+            />
+          ) : (
+            <ImprimirTab
+              eventSlug={selectedSlug}
+              attendees={allAttendees}
+              eventSettings={eventSettings}
+              eventLogoUrl={activeEventLogo}
+              hasEventCustomLogo={Boolean(currentEvent?.logo_data_url)}
+              organizerUsername={currentEvent?.organizer_username}
+              onEventSettingsChange={(next) => {
+                setEventSettings(next);
+                if (next.titulo.trim()) {
+                  document.title = `${next.titulo.trim()} · Control de Acceso QR`;
+                }
+              }}
+              onEventUpdated={(updatedEvent) => {
+                setCurrentEvent(updatedEvent);
+              }}
+            />
+          ))}
 
-        {activeTab === 'escaner' && (
-          <EscanerTab
-            eventSlug={selectedSlug}
-            eventTitle={eventTitleDisplay}
-            logoUrl={activeEventLogo}
-            antiPassbackMinutes={currentEvent?.anti_passback_minutes || 0}
-            customTags={customTags}
-            stats={stats}
-            onScanCompleted={(updatedStats) => {
-              setStats(updatedStats);
-            }}
-          />
-        )}
+        {activeTab === 'escaner' &&
+          (isFeaturePaused('door_scanner') ? (
+            <StandbyScreen
+              inline
+              title="Lector QR en puerta en pausa temporal"
+              message={standbyState!.message}
+              onRetry={() => void refreshAuthAndStandby()}
+            />
+          ) : (
+            <EscanerTab
+              eventSlug={selectedSlug}
+              eventTitle={eventTitleDisplay}
+              logoUrl={activeEventLogo}
+              antiPassbackMinutes={currentEvent?.anti_passback_minutes || 0}
+              customTags={customTags}
+              stats={stats}
+              onScanCompleted={(updatedStats) => {
+                setStats(updatedStats);
+              }}
+            />
+          ))}
       </main>
 
       <LegalFooter onOpenLegal={navigateToLegal} />

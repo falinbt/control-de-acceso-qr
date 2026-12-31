@@ -11,6 +11,8 @@ import type {
   OfflineSyncSummary,
   PendingOfflineOp,
   ScanResponse,
+  StandbyPublicState,
+  StandbySettings,
   StatusFilter,
   Stats,
   AdminRegisteredUser,
@@ -447,6 +449,28 @@ export async function adminSendPasswordReset(email: string): Promise<{
 }
 
 // --- MARCA PERSONALIZADA (WHITE-LABEL) ---
+
+export async function fetchStandbyStatus(): Promise<StandbyPublicState> {
+  const res = await fetch('/api/standby/status', { credentials: 'same-origin' });
+  return handleJson<StandbyPublicState>(res);
+}
+
+export async function fetchAdminStandby(): Promise<{ standby: StandbySettings }> {
+  const res = await fetch('/api/admin/standby', { credentials: 'same-origin' });
+  return handleJson(res);
+}
+
+export async function updateAdminStandby(
+  payload: Partial<StandbySettings>
+): Promise<{ ok: boolean; standby: StandbySettings }> {
+  const res = await fetch('/api/admin/standby', {
+    method: 'PUT',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return handleJson(res);
+}
 
 export async function fetchGlobalBrand(): Promise<{
   logoUrl: string;

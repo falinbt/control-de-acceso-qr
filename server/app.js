@@ -64,6 +64,8 @@ import {
   adminRegenerateUserPassword,
   listRegisteredUsers,
   adminVerifyUserEmail,
+  getStandbySettings,
+  updateStandbySettings,
   getUserTicketsByEmail,
   getUserSingleTicket,
 } from './db.js';
@@ -253,6 +255,56 @@ function buildAdminManagerView(adminCreds) {
   };
 }
 
+function isSessionExempt(settings, session, liveManager = null) {
+  if (!session) return false;
+  // El administrador maestro NUNCA se deshabilita
+  if (session.role === 'admin') return true;
+  if (session.role === 'manager') {
+    const uname = String(liveManager?.username || session.managerUsername || '')
+      .trim()
+      .toLowerCase();
+    return Boolean(uname && settings.exempt_managers.includes(uname));
+  }
+  if (session.role === 'user') {
+    const email = String(session.userEmail || '').trim().toLowerCase();
+    return Boolean(email && settings.exempt_users.includes(email));
+  }
+  return false;
+}
+
+function buildPublicStandby(settings, isExempt = false) {
+  return {
+    enabled: Boolean(settings.enabled),
+    message: settings.message,
+    disabled_features: settings.disabled_features,
+    isExempt: Boolean(isExempt),
+  };
+}
+
+function requireStandbyAllowed(featureKey) {
+  return async (req, res, next) => {
+    try {
+      const settings = await getStandbySettings();
+      if (!settings.enabled || !settings.disabled_features[featureKey]) {
+        next();
+        return;
+      }
+      if (isSessionExempt(settings, req.session, req.manager)) {
+        next();
+        return;
+      }
+      res.status(503).json({
+        error: settings.message,
+        code: 'APP_STANDBY',
+        feature: featureKey,
+        standbyMessage: settings.message,
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message || 'Error comprobando estado de mantenimiento.' });
+    }
+  };
+}
+
 /** Middleware de autenticación con comprobación en vivo de revocación para gestores y admin */
 async function requireAuth(req, res, next) {
   try {
@@ -367,6 +419,39 @@ app.delete('/api/brand/logo', requireAuth, requireAdmin, async (_req, res) => {
   }
 });
 
+// --- MODO STANDBY / MANTENIMIENTO ---
+
+app.get('/api/standby/status', async (_req, res) => {
+  try {
+    const settings = await getStandbySettings();
+    res.json({
+      enabled: settings.enabled,
+      message: settings.message,
+      disabled_features: settings.disabled_features,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Error al obtener estado de standby.' });
+  }
+});
+
+app.get('/api/admin/standby', requireAuth, requireAdmin, async (_req, res) => {
+  try {
+    const settings = await getStandbySettings(true);
+    res.json({ standby: settings });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Error al cargar configuración de standby.' });
+  }
+});
+
+app.put('/api/admin/standby', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const updated = await updateStandbySettings(req.body || {});
+    res.json({ ok: true, standby: updated });
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'No se pudo guardar el modo standby.' });
+  }
+});
+
 // --- RUTAS PÚBLICAS (SALUD Y AUTENTICACIÓN) ---
 
 app.get('/api/health', (_req, res) => {
@@ -378,7 +463,7 @@ app.get('/api/health', (_req, res) => {
 
 app.get('/api/auth/status', async (req, res) => {
   try {
-    const session = getSessionFromRequest(req);
+    const [session, standbySettings] = [getSessionFromRequest(req), await getStandbySettings()];
     if (!session) {
       res.json({
         authenticated: false,
@@ -387,6 +472,7 @@ app.get('/api/auth/status', async (req, res) => {
         userEmail: null,
         emailVerified: false,
         manager: null,
+        standby: buildPublicStandby(standbySettings, false),
       });
       return;
     }
@@ -405,9 +491,11 @@ app.get('/api/auth/status', async (req, res) => {
           userEmail: null,
           emailVerified: false,
           manager: null,
+          standby: buildPublicStandby(standbySettings, false),
         });
         return;
       }
+      const exempt = isSessionExempt(standbySettings, session, liveManager);
       res.json({
         authenticated: true,
         role: 'manager',
@@ -415,6 +503,7 @@ app.get('/api/auth/status', async (req, res) => {
         userEmail: null,
         emailVerified: true,
         manager: liveManager,
+        standby: buildPublicStandby(standbySettings, exempt),
       });
       return;
     }
@@ -430,6 +519,7 @@ app.get('/api/auth/status', async (req, res) => {
           userEmail: null,
           emailVerified: false,
           manager: null,
+          standby: buildPublicStandby(standbySettings, false),
         });
         return;
       }
@@ -440,6 +530,7 @@ app.get('/api/auth/status', async (req, res) => {
         userEmail: null,
         emailVerified: true,
         manager: null,
+        standby: buildPublicStandby(standbySettings, false),
       });
       return;
     }
@@ -455,9 +546,11 @@ app.get('/api/auth/status', async (req, res) => {
           userEmail: null,
           emailVerified: false,
           manager: null,
+          standby: buildPublicStandby(standbySettings, false),
         });
         return;
       }
+      const exempt = isSessionExempt(standbySettings, { role: 'user', userEmail: user.email });
       res.json({
         authenticated: true,
         role: 'user',
@@ -465,6 +558,7 @@ app.get('/api/auth/status', async (req, res) => {
         userEmail: user.email,
         emailVerified: user.email_verified,
         manager: null,
+        standby: buildPublicStandby(standbySettings, exempt),
       });
       return;
     }
@@ -479,6 +573,7 @@ app.get('/api/auth/status', async (req, res) => {
         userEmail: null,
         emailVerified: false,
         manager: null,
+        standby: buildPublicStandby(standbySettings, false),
       });
       return;
     }
@@ -490,6 +585,7 @@ app.get('/api/auth/status', async (req, res) => {
       userEmail: null,
       emailVerified: true,
       manager: buildAdminManagerView(liveAdmin),
+      standby: buildPublicStandby(standbySettings, true),
     });
   } catch (err) {
     res.status(500).json({ error: err.message || 'Error al verificar la sesión.' });
@@ -530,6 +626,20 @@ app.post('/api/auth/login', authLoginLimiter, async (req, res) => {
       const managerResult = await authenticateManager(username, password);
       if (managerResult.ok && managerResult.manager) {
         const m = managerResult.manager;
+        const standby = await getStandbySettings();
+        const isExempt = standby.exempt_managers.includes(m.username.toLowerCase());
+        const allOrgDisabled =
+          standby.disabled_features.organizer_panel &&
+          standby.disabled_features.door_scanner &&
+          standby.disabled_features.ticket_printing;
+        if (standby.enabled && allOrgDisabled && !isExempt) {
+          res.status(503).json({
+            error: standby.message,
+            code: 'APP_STANDBY',
+            standbyMessage: standby.message,
+          });
+          return;
+        }
         const token = createSessionToken({
           role: 'manager',
           managerId: m.id,
@@ -545,6 +655,7 @@ app.post('/api/auth/login', authLoginLimiter, async (req, res) => {
           userEmail: null,
           emailVerified: true,
           manager: m,
+          standby: buildPublicStandby(standby, isExempt),
         });
         return;
       }
@@ -580,6 +691,19 @@ app.post('/api/auth/login', authLoginLimiter, async (req, res) => {
 
     const matchedEvent = await findEventByAccessPassword(password);
     if (matchedEvent) {
+      const standby = await getStandbySettings();
+      if (
+        standby.enabled &&
+        standby.disabled_features.door_scanner &&
+        standby.disabled_features.organizer_panel
+      ) {
+        res.status(503).json({
+          error: standby.message,
+          code: 'APP_STANDBY',
+          standbyMessage: standby.message,
+        });
+        return;
+      }
       const token = createSessionToken({
         role: 'event',
         eventId: matchedEvent.id,
@@ -594,6 +718,7 @@ app.post('/api/auth/login', authLoginLimiter, async (req, res) => {
         userEmail: null,
         emailVerified: true,
         manager: null,
+        standby: buildPublicStandby(standby, false),
       });
       return;
     }
@@ -621,6 +746,17 @@ app.post('/api/auth/logout', (req, res) => {
 app.post('/api/user-auth/register', authRegisterLimiter, async (req, res) => {
   try {
     const { email, password, acceptPrivacy, acceptTerms, confirmAge } = req.body || {};
+    const standby = await getStandbySettings();
+    const normEmail = String(email ?? '').trim().toLowerCase();
+    const isExempt = Boolean(normEmail && standby.exempt_users.includes(normEmail));
+    if (standby.enabled && standby.disabled_features.user_registration && !isExempt) {
+      res.status(503).json({
+        error: standby.message,
+        code: 'APP_STANDBY',
+        standbyMessage: standby.message,
+      });
+      return;
+    }
     const user = await registerUser({
       email,
       password,
@@ -673,6 +809,17 @@ app.post('/api/user-auth/login', authLoginLimiter, async (req, res) => {
       return;
     }
 
+    const standby = await getStandbySettings();
+    const isExempt = standby.exempt_users.includes(user.email.toLowerCase());
+    if (standby.enabled && standby.disabled_features.user_portal && !isExempt) {
+      res.status(503).json({
+        error: standby.message,
+        code: 'APP_STANDBY',
+        standbyMessage: standby.message,
+      });
+      return;
+    }
+
     const token = createSessionToken({
       role: 'user',
       userId: user.id,
@@ -686,6 +833,7 @@ app.post('/api/user-auth/login', authLoginLimiter, async (req, res) => {
       allowedSlug: null,
       userEmail: user.email,
       emailVerified: user.email_verified,
+      standby: buildPublicStandby(standby, isExempt),
     });
   } catch (err) {
     res.status(500).json({ error: err.message || 'Error al iniciar sesión.' });
@@ -800,6 +948,15 @@ app.get('/api/user-auth/reset-token', authTokenLimiter, async (req, res) => {
 
 app.post('/api/user-auth/reset-password', authTokenLimiter, async (req, res) => {
   try {
+    const standby = await getStandbySettings();
+    if (standby.enabled && standby.disabled_features.password_resets) {
+      res.status(503).json({
+        error: standby.message,
+        code: 'APP_STANDBY',
+        standbyMessage: standby.message,
+      });
+      return;
+    }
     const { token, password } = req.body || {};
     const user = await consumeResetTokenAndUpdatePassword(token, password);
 
@@ -824,7 +981,12 @@ app.post('/api/user-auth/reset-password', authTokenLimiter, async (req, res) => 
 
 // --- PORTAL DE ENTRADAS Y DERECHOS RGPD DEL USUARIO ---
 
-app.get('/api/user/tickets', requireAuth, requireUser, async (req, res) => {
+app.get(
+  '/api/user/tickets',
+  requireAuth,
+  requireUser,
+  requireStandbyAllowed('user_portal'),
+  async (req, res) => {
   try {
     const user = await findUserById(req.session.userId);
     if (!user) {
@@ -841,7 +1003,12 @@ app.get('/api/user/tickets', requireAuth, requireUser, async (req, res) => {
   }
 });
 
-app.get('/api/user/tickets/:id/png', requireAuth, requireUser, async (req, res) => {
+app.get(
+  '/api/user/tickets/:id/png',
+  requireAuth,
+  requireUser,
+  requireStandbyAllowed('user_portal'),
+  async (req, res) => {
   try {
     const user = await findUserById(req.session.userId);
     if (!user || !user.email_verified) {
@@ -1341,7 +1508,12 @@ app.get('/api/events', requireAuth, requireOrganizer, async (req, res) => {
   }
 });
 
-app.post('/api/events', requireAuth, requireOrganizer, async (req, res) => {
+app.post(
+  '/api/events',
+  requireAuth,
+  requireOrganizer,
+  requireStandbyAllowed('organizer_panel'),
+  async (req, res) => {
   try {
     const ownerId = req.session.role === 'manager' ? req.session.managerId : null;
     const event = await createEvent(req.body || {}, ownerId);
@@ -1355,7 +1527,12 @@ app.get('/api/events/:slug', requireAuth, resolveEventMiddleware, (req, res) => 
   res.json({ event: req.event });
 });
 
-app.put('/api/events/:slug', requireAuth, resolveEventMiddleware, async (req, res) => {
+app.put(
+  '/api/events/:slug',
+  requireAuth,
+  requireStandbyAllowed('organizer_panel'),
+  resolveEventMiddleware,
+  async (req, res) => {
   try {
     const payload = {
       titulo: req.body?.titulo,
@@ -1400,6 +1577,7 @@ app.delete(
   '/api/events/:slug',
   requireAuth,
   requireOrganizer,
+  requireStandbyAllowed('organizer_panel'),
   resolveEventMiddleware,
   async (req, res) => {
     try {
@@ -1424,7 +1602,12 @@ app.get('/api/events/:slug/attendees', requireAuth, resolveEventMiddleware, asyn
   }
 });
 
-app.post('/api/events/:slug/attendees', requireAuth, resolveEventMiddleware, async (req, res) => {
+app.post(
+  '/api/events/:slug/attendees',
+  requireAuth,
+  requireStandbyAllowed('organizer_panel'),
+  resolveEventMiddleware,
+  async (req, res) => {
   try {
     const result = await createAttendee(req.event.id, req.body || {});
     res.status(201).json({ ok: true, ...result });
@@ -1433,7 +1616,12 @@ app.post('/api/events/:slug/attendees', requireAuth, resolveEventMiddleware, asy
   }
 });
 
-app.post('/api/events/:slug/attendees/upload', requireAuth, resolveEventMiddleware, (req, res) => {
+app.post(
+  '/api/events/:slug/attendees/upload',
+  requireAuth,
+  requireStandbyAllowed('organizer_panel'),
+  resolveEventMiddleware,
+  (req, res) => {
   upload.single('file')(req, res, async (uploadErr) => {
     if (uploadErr) {
       res.status(400).json({ error: uploadErr.message || 'Error al recibir el archivo.' });
@@ -1483,7 +1671,12 @@ app.get(
   }
 );
 
-app.delete('/api/events/:slug/attendees', requireAuth, resolveEventMiddleware, async (req, res) => {
+app.delete(
+  '/api/events/:slug/attendees',
+  requireAuth,
+  requireStandbyAllowed('organizer_panel'),
+  resolveEventMiddleware,
+  async (req, res) => {
   try {
     const result = await clearAllAttendees(req.event.id);
     res.json({ ok: true, ...result });
@@ -1495,6 +1688,7 @@ app.delete('/api/events/:slug/attendees', requireAuth, resolveEventMiddleware, a
 app.patch(
   '/api/events/:slug/attendees/:id/toggle',
   requireAuth,
+  requireStandbyAllowed('organizer_panel'),
   resolveEventMiddleware,
   async (req, res) => {
     try {
@@ -1513,6 +1707,7 @@ app.patch(
 app.patch(
   '/api/events/:slug/attendees/:id/revoke',
   requireAuth,
+  requireStandbyAllowed('organizer_panel'),
   resolveEventMiddleware,
   async (req, res) => {
     try {
@@ -1642,7 +1837,12 @@ app.delete(
   }
 );
 
-app.post('/api/events/:slug/scan', requireAuth, resolveEventMiddleware, async (req, res) => {
+app.post(
+  '/api/events/:slug/scan',
+  requireAuth,
+  requireStandbyAllowed('door_scanner'),
+  resolveEventMiddleware,
+  async (req, res) => {
   try {
     const code = req.body?.code;
     const inspectOnly = Boolean(req.body?.inspectOnly);
@@ -1660,7 +1860,12 @@ app.post('/api/events/:slug/scan', requireAuth, resolveEventMiddleware, async (r
   }
 });
 
-app.get('/api/events/:slug/door-search', requireAuth, resolveEventMiddleware, async (req, res) => {
+app.get(
+  '/api/events/:slug/door-search',
+  requireAuth,
+  requireStandbyAllowed('door_scanner'),
+  resolveEventMiddleware,
+  async (req, res) => {
   try {
     const q = String(req.query.q || '');
     const results = await searchAttendeesForDoor(req.event.id, q);
@@ -1673,6 +1878,7 @@ app.get('/api/events/:slug/door-search', requireAuth, resolveEventMiddleware, as
 app.get(
   '/api/events/:slug/offline-bundle',
   requireAuth,
+  requireStandbyAllowed('door_scanner'),
   resolveEventMiddleware,
   async (req, res) => {
     try {
@@ -1687,6 +1893,7 @@ app.get(
 app.post(
   '/api/events/:slug/offline-sync',
   requireAuth,
+  requireStandbyAllowed('door_scanner'),
   resolveEventMiddleware,
   async (req, res) => {
     try {
@@ -1728,7 +1935,12 @@ app.delete('/api/events/:slug/logo', requireAuth, resolveEventMiddleware, async 
   }
 });
 
-app.get('/api/events/:slug/qr-zip', requireAuth, resolveEventMiddleware, async (req, res) => {
+app.get(
+  '/api/events/:slug/qr-zip',
+  requireAuth,
+  requireStandbyAllowed('ticket_printing'),
+  resolveEventMiddleware,
+  async (req, res) => {
   try {
     const attendees = await getAllAttendees(req.event.id);
     if (attendees.length === 0) {

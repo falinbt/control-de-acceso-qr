@@ -244,6 +244,23 @@ export async function ensureSchema() {
         'write'
       );
 
+      // 0b. Modo Standby / Mantenimiento configurable por el administrador maestro
+      await db.batch(
+        [
+          `CREATE TABLE IF NOT EXISTS standby_settings (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            enabled INTEGER NOT NULL DEFAULT 0,
+            message TEXT NOT NULL DEFAULT 'Estamos realizando tareas de mantenimiento y mejoras en la aplicación. Volveremos en breve.',
+            disabled_features TEXT NOT NULL DEFAULT '{"user_portal":true,"user_registration":true,"organizer_panel":true,"door_scanner":true,"ticket_printing":true,"password_resets":true}',
+            exempt_managers TEXT NOT NULL DEFAULT '[]',
+            exempt_users TEXT NOT NULL DEFAULT '[]',
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+          )`,
+          `INSERT OR IGNORE INTO standby_settings (id, enabled) VALUES (1, 0)`,
+        ],
+        'write'
+      );
+
       // 0. Tabla de cuentas de organizadores / gestores aprobados por admin
       await db.batch(
         [
@@ -1173,6 +1190,25 @@ export async function updateManager(
       existing.id,
     ],
   });
+
+  // Si cambió el username del gestor, reflejarlo también en exempt_managers del Modo Standby
+  if (usernameChanged) {
+    try {
+      const sb = await getStandbySettings();
+      if (sb.exempt_managers.includes(existing.username.toLowerCase())) {
+        const nextExempt = sb.exempt_managers.map((u) =>
+          u === existing.username.toLowerCase() ? nextUsername.toLowerCase() : u
+        );
+        await db.execute({
+          sql: `UPDATE standby_settings SET exempt_managers = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1`,
+          args: [JSON.stringify([...new Set(nextExempt)])],
+        });
+        standbyCache = null;
+      }
+    } catch {
+      // ignore
+    }
+  }
 
   return findManagerById(existing.id);
 }
@@ -3583,6 +3619,145 @@ export async function adminVerifyUserEmail(userId) {
     created_at: user.created_at,
     tickets_count: Number(countRes.rows[0]?.cnt ?? 0),
   };
+}
+
+// --- MODO STANDBY / MANTENIMIENTO TEMPORAL (ADMIN MAESTRO SIEMPRE EXENTO) ---
+
+export const DEFAULT_STANDBY_MESSAGE =
+  'Estamos realizando tareas de mantenimiento y mejoras en la aplicación. Volveremos en breve.';
+
+export const DEFAULT_STANDBY_FEATURES = {
+  user_portal: true,
+  user_registration: true,
+  organizer_panel: true,
+  door_scanner: true,
+  ticket_printing: true,
+  password_resets: true,
+};
+
+let standbyCache = null;
+let standbyCacheAt = 0;
+const STANDBY_CACHE_TTL_MS = 2000;
+
+function normalizeStandbyFeatures(raw) {
+  let obj = raw;
+  if (typeof raw === 'string') {
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      obj = {};
+    }
+  }
+  const source = obj && typeof obj === 'object' ? obj : {};
+  const result = {};
+  for (const key of Object.keys(DEFAULT_STANDBY_FEATURES)) {
+    result[key] =
+      source[key] === undefined ? DEFAULT_STANDBY_FEATURES[key] : Boolean(source[key]);
+  }
+  return result;
+}
+
+function normalizeStringList(raw, mode = 'lower') {
+  let list = raw;
+  if (typeof raw === 'string') {
+    try {
+      list = JSON.parse(raw);
+    } catch {
+      list = [];
+    }
+  }
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    const clean =
+      mode === 'username'
+        ? normalizeUsername(item)
+        : mode === 'email'
+          ? normalizeEmail(item)
+          : String(item ?? '').trim().toLowerCase();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+export async function getStandbySettings(forceFresh = false) {
+  if (!forceFresh && standbyCache && Date.now() - standbyCacheAt < STANDBY_CACHE_TTL_MS) {
+    return standbyCache;
+  }
+  await ensureSchema();
+  const db = getDb();
+  const res = await db.execute(
+    `SELECT enabled, message, disabled_features, exempt_managers, exempt_users, updated_at
+     FROM standby_settings WHERE id = 1 LIMIT 1`
+  );
+  const row = res.rows[0];
+  const parsed = {
+    enabled: Number(row?.enabled ?? 0) === 1,
+    message: String(row?.message ?? '').trim() || DEFAULT_STANDBY_MESSAGE,
+    disabled_features: normalizeStandbyFeatures(row?.disabled_features),
+    exempt_managers: normalizeStringList(row?.exempt_managers, 'username'),
+    exempt_users: normalizeStringList(row?.exempt_users, 'email'),
+    updated_at: String(row?.updated_at ?? ''),
+  };
+  standbyCache = parsed;
+  standbyCacheAt = Date.now();
+  return parsed;
+}
+
+export async function updateStandbySettings({
+  enabled,
+  message,
+  disabled_features,
+  exempt_managers,
+  exempt_users,
+} = {}) {
+  await ensureSchema();
+  const db = getDb();
+  const current = await getStandbySettings(true);
+
+  const nextEnabled = enabled === undefined ? current.enabled : Boolean(enabled);
+  const nextMessage =
+    message === undefined
+      ? current.message
+      : String(message ?? '').trim() || DEFAULT_STANDBY_MESSAGE;
+  const nextFeatures =
+    disabled_features === undefined
+      ? current.disabled_features
+      : normalizeStandbyFeatures({ ...current.disabled_features, ...disabled_features });
+  const nextExemptManagers =
+    exempt_managers === undefined
+      ? current.exempt_managers
+      : normalizeStringList(exempt_managers, 'username');
+  const nextExemptUsers =
+    exempt_users === undefined
+      ? current.exempt_users
+      : normalizeStringList(exempt_users, 'email');
+
+  await db.execute({
+    sql: `INSERT INTO standby_settings (id, enabled, message, disabled_features, exempt_managers, exempt_users, updated_at)
+          VALUES (1, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+          ON CONFLICT(id) DO UPDATE SET
+            enabled = excluded.enabled,
+            message = excluded.message,
+            disabled_features = excluded.disabled_features,
+            exempt_managers = excluded.exempt_managers,
+            exempt_users = excluded.exempt_users,
+            updated_at = CURRENT_TIMESTAMP`,
+    args: [
+      nextEnabled ? 1 : 0,
+      nextMessage,
+      JSON.stringify(nextFeatures),
+      JSON.stringify(nextExemptManagers),
+      JSON.stringify(nextExemptUsers),
+    ],
+  });
+
+  standbyCache = null;
+  return getStandbySettings(true);
 }
 
 export async function getUserTicketsByEmail(rawEmail, isVerified = true) {

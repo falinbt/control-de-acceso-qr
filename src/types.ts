@@ -25,6 +25,32 @@ export interface ManagerAccount {
   created_at: string;
 }
 
+export type StandbyFeatureKey =
+  | 'user_portal'
+  | 'user_registration'
+  | 'organizer_panel'
+  | 'door_scanner'
+  | 'ticket_printing'
+  | 'password_resets';
+
+export type StandbyDisabledFeatures = Record<StandbyFeatureKey, boolean>;
+
+export interface StandbyPublicState {
+  enabled: boolean;
+  message: string;
+  disabled_features: StandbyDisabledFeatures;
+  isExempt?: boolean;
+}
+
+export interface StandbySettings {
+  enabled: boolean;
+  message: string;
+  disabled_features: StandbyDisabledFeatures;
+  exempt_managers: string[];
+  exempt_users: string[];
+  updated_at?: string;
+}
+
 export interface AuthState {
   authenticated: boolean;
   role: AuthRole;
@@ -32,6 +58,7 @@ export interface AuthState {
   userEmail: string | null;
   emailVerified?: boolean;
   manager?: ManagerAccount | null;
+  standby?: StandbyPublicState;
 }
 
 export type TagTone = 'brand' | 'valid' | 'warn' | 'invalid';
