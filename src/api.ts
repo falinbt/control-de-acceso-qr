@@ -7,6 +7,7 @@ import type {
   EventItem,
   EventSettings,
   ManagerAccount,
+  MasterUsersBulkResult,
   OfflineBundle,
   OfflineSyncSummary,
   PendingOfflineOp,
@@ -19,6 +20,7 @@ import type {
   Attendee,
   TagTone,
   TimeWindowRule,
+  UnifiedLoginChoice,
   UploadResponse,
   UserTicketsResponse,
 } from './types';
@@ -66,6 +68,34 @@ async function handleJson<T>(res: Response): Promise<T> {
 export async function fetchAuthStatus(): Promise<AuthState> {
   const res = await fetch('/api/auth/status', { credentials: 'same-origin' });
   return handleJson<AuthState>(res);
+}
+
+export async function unifiedLogin(
+  identifier: string,
+  password: string,
+  preferredRole?: 'admin' | 'manager' | 'user'
+): Promise<
+  AuthState & {
+    ok: boolean;
+    requiresRoleChoice?: boolean;
+    choices?: UnifiedLoginChoice[];
+  }
+> {
+  const res = await fetch('/api/auth/unified-login', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      identifier: identifier.trim(),
+      password,
+      ...(preferredRole ? { preferredRole } : {}),
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Usuario, correo o contraseña incorrectos.');
+  }
+  return data;
 }
 
 export async function loginWithPassword(
@@ -387,6 +417,21 @@ export const deleteUserAccount = deleteMyAccountAndData;
 export async function fetchSmtpStatus(): Promise<{ configured: boolean; sender: string }> {
   const res = await fetch('/api/admin/smtp-status', { credentials: 'same-origin' });
   return handleJson(res);
+}
+
+export async function uploadMasterUsersExcel(
+  file: File,
+  updateExistingPassword = false
+): Promise<MasterUsersBulkResult> {
+  const fd = new FormData();
+  fd.append('file', file);
+  fd.append('updateExistingPassword', updateExistingPassword ? 'true' : 'false');
+  const res = await fetch('/api/admin/users/bulk-upload', {
+    method: 'POST',
+    credentials: 'same-origin',
+    body: fd,
+  });
+  return handleJson<MasterUsersBulkResult>(res);
 }
 
 export async function fetchAdminUsers(

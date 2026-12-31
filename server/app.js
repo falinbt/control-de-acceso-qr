@@ -16,6 +16,7 @@ import {
   listManagers,
   findManagerById,
   authenticateManager,
+  authenticateManagerByIdentifier,
   verifyManagerSessionLive,
   createManager,
   updateManager,
@@ -64,6 +65,7 @@ import {
   adminRegenerateUserPassword,
   listRegisteredUsers,
   adminVerifyUserEmail,
+  bulkImportMasterUsers,
   getStandbySettings,
   updateStandbySettings,
   getUserTicketsByEmail,
@@ -74,6 +76,8 @@ import {
   parseExcelBuffer,
   buildExcelBuffer,
   buildTemplateBuffer,
+  buildMasterUsersTemplateBuffer,
+  parseMasterUsersExcelBuffer,
 } from './excel.js';
 import {
   createSessionToken,
@@ -592,6 +596,234 @@ app.get('/api/auth/status', async (req, res) => {
   }
 });
 
+// Login UNIFICADO (Usuario asistente, Organizador, Administrador maestro o Código exclusivo de puerta)
+// Si la persona tiene cuenta de Organizador/Admin Y también cuenta de Usuario asistente, pregunta cómo quiere acceder
+app.post('/api/auth/unified-login', authLoginLimiter, async (req, res) => {
+  try {
+    const identifier = String(req.body?.identifier ?? '').trim();
+    const password = String(req.body?.password ?? '');
+    const preferredRole = String(req.body?.preferredRole ?? '').trim().toLowerCase();
+
+    if (!password.trim()) {
+      res.status(401).json({ error: 'Introduce tu contraseña o código de acceso.' });
+      return;
+    }
+
+    const standby = await getStandbySettings();
+
+    // Caso A: solo contraseña/código de puerta (sin usuario ni correo)
+    if (!identifier) {
+      if (await verifyAdminPasswordLive(password)) {
+        const adminCreds = await getAdminCredentials();
+        const token = createSessionToken({
+          role: 'admin',
+          tokenVersion: adminCreds.token_version,
+        });
+        res.setHeader('Set-Cookie', buildSessionCookieHeader(req, token, false));
+        res.json({
+          ok: true,
+          authenticated: true,
+          role: 'admin',
+          allowedSlug: null,
+          userEmail: null,
+          emailVerified: true,
+          manager: buildAdminManagerView(adminCreds),
+          standby: buildPublicStandby(standby, true),
+        });
+        return;
+      }
+
+      const matchedEvent = await findEventByAccessPassword(password);
+      if (matchedEvent) {
+        if (
+          standby.enabled &&
+          standby.disabled_features.door_scanner &&
+          standby.disabled_features.organizer_panel
+        ) {
+          res.status(503).json({
+            error: standby.message,
+            code: 'APP_STANDBY',
+            standbyMessage: standby.message,
+          });
+          return;
+        }
+        const token = createSessionToken({
+          role: 'event',
+          eventId: matchedEvent.id,
+          eventSlug: matchedEvent.slug,
+        });
+        res.setHeader('Set-Cookie', buildSessionCookieHeader(req, token, false));
+        res.json({
+          ok: true,
+          authenticated: true,
+          role: 'event',
+          allowedSlug: matchedEvent.slug,
+          userEmail: null,
+          emailVerified: true,
+          manager: null,
+          standby: buildPublicStandby(standby, false),
+        });
+        return;
+      }
+
+      res.status(401).json({ error: 'Código de puerta o contraseña incorrectos.' });
+      return;
+    }
+
+    // Caso B: identificador (usuario o email) + contraseña -> comprobar todas las cuentas coincidentes
+    const [adminAuth, managerRes, userAccount] = await Promise.all([
+      authenticateAdmin(identifier, password),
+      authenticateManagerByIdentifier(identifier, password),
+      authenticateUser(identifier, password),
+    ]);
+
+    const matches = [];
+    if (adminAuth.ok) {
+      matches.push({
+        role: 'admin',
+        label: `Administrador (@${adminAuth.username})`,
+        subtitle: 'Panel principal, todos los eventos y configuración',
+        data: adminAuth,
+      });
+    }
+    if (managerRes.ok && managerRes.manager) {
+      matches.push({
+        role: 'manager',
+        label: `Organizador (@${managerRes.manager.username})`,
+        subtitle: `${managerRes.manager.display_name || managerRes.manager.username} · Gestionar eventos y escáner`,
+        data: managerRes.manager,
+      });
+    }
+    if (userAccount) {
+      matches.push({
+        role: 'user',
+        label: `Usuario asistente (${userAccount.email})`,
+        subtitle: 'Ver y descargar mis entradas personales',
+        data: userAccount,
+      });
+    }
+
+    if (matches.length === 0) {
+      if (managerRes.reason === 'REVOKED' || managerRes.reason === 'EXPIRED') {
+        res.status(403).json({ error: managerRes.error });
+        return;
+      }
+      res.status(401).json({
+        error: 'Usuario, correo o contraseña incorrectos. Revisa tus datos e inténtalo de nuevo.',
+      });
+      return;
+    }
+
+    // Si tiene más de una cuenta (ej. Organizador + Usuario básico) y aún no ha elegido, preguntarle
+    let chosen = null;
+    if (matches.length > 1) {
+      if (preferredRole) {
+        chosen = matches.find((m) => m.role === preferredRole) || null;
+      }
+      if (!chosen) {
+        res.json({
+          ok: true,
+          authenticated: false,
+          requiresRoleChoice: true,
+          choices: matches.map((m) => ({
+            role: m.role,
+            label: m.label,
+            subtitle: m.subtitle,
+          })),
+        });
+        return;
+      }
+    } else {
+      chosen = matches[0];
+    }
+
+    if (chosen.role === 'admin') {
+      const a = chosen.data;
+      const token = createSessionToken({
+        role: 'admin',
+        tokenVersion: a.token_version,
+      });
+      res.setHeader('Set-Cookie', buildSessionCookieHeader(req, token, false));
+      res.json({
+        ok: true,
+        authenticated: true,
+        role: 'admin',
+        allowedSlug: null,
+        userEmail: null,
+        emailVerified: true,
+        manager: buildAdminManagerView(a),
+        standby: buildPublicStandby(standby, true),
+      });
+      return;
+    }
+
+    if (chosen.role === 'manager') {
+      const m = chosen.data;
+      const isExempt = standby.exempt_managers.includes(m.username.toLowerCase());
+      const allOrgDisabled =
+        standby.disabled_features.organizer_panel &&
+        standby.disabled_features.door_scanner &&
+        standby.disabled_features.ticket_printing;
+      if (standby.enabled && allOrgDisabled && !isExempt) {
+        res.status(503).json({
+          error: standby.message,
+          code: 'APP_STANDBY',
+          standbyMessage: standby.message,
+        });
+        return;
+      }
+      const token = createSessionToken({
+        role: 'manager',
+        managerId: m.id,
+        managerUsername: m.username,
+        tokenVersion: m.token_version,
+      });
+      res.setHeader('Set-Cookie', buildSessionCookieHeader(req, token, false));
+      res.json({
+        ok: true,
+        authenticated: true,
+        role: 'manager',
+        allowedSlug: null,
+        userEmail: null,
+        emailVerified: true,
+        manager: m,
+        standby: buildPublicStandby(standby, isExempt),
+      });
+      return;
+    }
+
+    // chosen.role === 'user'
+    const u = chosen.data;
+    const isExempt = standby.exempt_users.includes(u.email.toLowerCase());
+    if (standby.enabled && standby.disabled_features.user_portal && !isExempt) {
+      res.status(503).json({
+        error: standby.message,
+        code: 'APP_STANDBY',
+        standbyMessage: standby.message,
+      });
+      return;
+    }
+    const token = createSessionToken({
+      role: 'user',
+      userId: u.id,
+      userEmail: u.email,
+    });
+    res.setHeader('Set-Cookie', buildSessionCookieHeader(req, token, false));
+    res.json({
+      ok: true,
+      authenticated: true,
+      role: 'user',
+      allowedSlug: null,
+      userEmail: u.email,
+      emailVerified: u.email_verified,
+      manager: null,
+      standby: buildPublicStandby(standby, isExempt),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Error al iniciar sesión.' });
+  }
+});
+
 // Login de Organizador (Admin / Gestor con usuario+clave) o Contraseña Exclusiva de Evento
 app.post('/api/auth/login', authLoginLimiter, async (req, res) => {
   try {
@@ -1094,6 +1326,46 @@ app.get('/api/admin/smtp-status', requireAuth, requireAdmin, (_req, res) => {
   res.json({
     configured: isMailerConfigured(),
     sender: getMailerSender(),
+  });
+});
+
+app.get('/api/admin/users/master-template', requireAuth, requireAdmin, async (_req, res) => {
+  try {
+    const buffer = await buildMasterUsersTemplateBuffer();
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="plantilla_usuarios_maestra.xlsx"'
+    );
+    res.send(buffer);
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Error al generar la plantilla maestra.' });
+  }
+});
+
+app.post('/api/admin/users/bulk-upload', requireAuth, requireAdmin, (req, res) => {
+  upload.single('file')(req, res, async (uploadErr) => {
+    if (uploadErr) {
+      res.status(400).json({ error: uploadErr.message || 'Error al recibir el archivo.' });
+      return;
+    }
+    if (!req.file) {
+      res.status(400).json({ error: 'Debes seleccionar un archivo Excel (.xlsx).' });
+      return;
+    }
+    try {
+      const updateExistingPassword = String(req.body?.updateExistingPassword || '') === 'true';
+      const rows = await parseMasterUsersExcelBuffer(req.file.buffer);
+      const summary = await bulkImportMasterUsers(rows, { updateExistingPassword });
+      res.json({ ok: true, ...summary });
+    } catch (err) {
+      res.status(400).json({
+        error: err.message || 'No se pudo procesar la plantilla maestra de usuarios.',
+      });
+    }
   });
 });
 
