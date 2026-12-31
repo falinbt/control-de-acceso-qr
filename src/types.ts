@@ -72,6 +72,8 @@ export interface CustomTag {
   created_at?: string;
 }
 
+export type CodeFormat = 'qr' | 'barcode';
+
 export interface EventItem {
   id: number;
   slug: string;
@@ -87,6 +89,7 @@ export interface EventItem {
   organizer_username?: string;
   organizer_name?: string;
   anti_passback_minutes?: number;
+  code_format?: CodeFormat;
   created_at: string;
   has_password?: boolean;
   access_password?: string;
@@ -242,6 +245,7 @@ export interface EventSettings {
   event_date: string;
   ubicacion: string;
   anti_passback_minutes?: number;
+  code_format?: CodeFormat;
 }
 
 export interface UserTicket {
@@ -274,6 +278,7 @@ export interface UserTicket {
     event_date: string;
     resolved_date: string;
     ubicacion: string;
+    code_format?: CodeFormat;
     organizer_username?: string;
     organizer_name?: string;
     logo_url?: string;

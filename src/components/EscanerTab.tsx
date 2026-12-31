@@ -24,9 +24,12 @@ import {
   ShieldAlert,
   ShieldCheck,
   Tag,
+  Barcode,
+  QrCode,
 } from 'lucide-react';
 import type {
   Attendee,
+  CodeFormat,
   CustomTag,
   OfflineBundle,
   OfflineSyncSummary,
@@ -63,6 +66,7 @@ interface EscanerTabProps {
   eventSlug: string;
   eventTitle?: string;
   logoUrl?: string;
+  codeFormat?: CodeFormat;
   antiPassbackMinutes?: number;
   customTags: CustomTag[];
   stats: Stats;
@@ -96,12 +100,15 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
   eventSlug,
   eventTitle,
   logoUrl,
+  codeFormat = 'qr',
   antiPassbackMinutes = 0,
   customTags,
   stats,
   onScanCompleted,
 }) => {
+  const isBarcodeEvent = codeFormat === 'barcode';
   const scannerRef = useRef<Html5Qrcode | null>(null);
+  const manualInputRef = useRef<HTMLInputElement | null>(null);
   const isMountedRef = useRef(true);
   const isProcessingRef = useRef(false);
   const cooldownUntilRef = useRef<number>(0);
@@ -151,9 +158,10 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
     OfflineSyncSummary['summary']['conflicts']
   >([]);
 
-  // Entrada manual & búsqueda de respaldo en puerta
+  // Entrada manual / pistola USB-Bluetooth & búsqueda de respaldo en puerta
   const [manualCode, setManualCode] = useState('');
   const [validatingManual, setValidatingManual] = useState(false);
+  const [usbPistolAutoFocus, setUsbPistolAutoFocus] = useState<boolean>(codeFormat === 'barcode');
   const [backupQuery, setBackupQuery] = useState('');
   const [backupResults, setBackupResults] = useState<Attendee[]>([]);
   const [searchingBackup, setSearchingBackup] = useState(false);
@@ -515,7 +523,9 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
         }
 
         const html5QrCode = new Html5Qrcode(SCANNER_ELEMENT_ID, {
-          formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE],
+          formatsToSupport: isBarcodeEvent
+            ? [Html5QrcodeSupportedFormats.CODE_128, Html5QrcodeSupportedFormats.QR_CODE]
+            : [Html5QrcodeSupportedFormats.QR_CODE],
           useBarCodeDetectorIfSupported: true,
           verbose: false,
         });
@@ -629,7 +639,13 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
 
   useEffect(() => {
     isMountedRef.current = true;
-    void startCamera(selectedCameraId || undefined);
+    if (isBarcodeEvent) {
+      // En eventos de código de barras priorizamos pistola USB/Bluetooth + entrada manual (cámara activable en 1 clic)
+      void refreshCameraDevices();
+      window.setTimeout(() => manualInputRef.current?.focus(), 80);
+    } else {
+      void startCamera(selectedCameraId || undefined);
+    }
 
     const handleDeviceChange = () => {
       void refreshCameraDevices();
@@ -642,7 +658,19 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
       void stopCamera();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [isBarcodeEvent]);
+
+  // En modo pistola USB, devuelve el foco automáticamente al input para lecturas continuas sin tocar el ratón
+  useEffect(() => {
+    if (!usbPistolAutoFocus) return;
+    const timer = window.setTimeout(() => {
+      const active = document.activeElement;
+      if (!active || active === document.body || active === manualInputRef.current) {
+        manualInputRef.current?.focus();
+      }
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [usbPistolAutoFocus, lastResult]);
 
   function handleSelectCamera(nextId: string) {
     setSelectedCameraId(nextId);
@@ -714,12 +742,15 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
     unlockAudio();
     const code = manualCode.trim();
     if (!code) return;
+    setManualCode('');
     setValidatingManual(true);
     try {
       await executeValidation(code, false);
-      setManualCode('');
     } finally {
       setValidatingManual(false);
+      if (usbPistolAutoFocus) {
+        window.setTimeout(() => manualInputRef.current?.focus(), 30);
+      }
     }
   }
 
@@ -1191,6 +1222,75 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
         </section>
       )}
 
+      {/* BLOQUE DESTACADO: Lector de pistola USB / Bluetooth y Entrada Manual directa */}
+      <section className="rounded-2xl border-2 border-brand/35 bg-surface p-4 sm:p-5">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <div className="rounded-xl bg-brand-soft p-2 text-brand-accent">
+              {isBarcodeEvent ? <Barcode className="h-5 w-5" /> : <Keyboard className="h-5 w-5" />}
+            </div>
+            <div>
+              <h2 className="text-sm font-extrabold text-ink sm:text-base">
+                Lector de pistola USB / Bluetooth o código manual
+              </h2>
+              <p className="text-xs text-muted">
+                {isBarcodeEvent
+                  ? 'Evento en formato Código de Barras (Code 128). Dispara con tu pistola lectora o escribe el código y pulsa Enter.'
+                  : 'Compatible con pistolas lectoras USB/Bluetooth o tecleando el código manualmente (Enter para validar).'}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setUsbPistolAutoFocus((prev) => {
+                const next = !prev;
+                if (next) window.setTimeout(() => manualInputRef.current?.focus(), 30);
+                return next;
+              });
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+              usbPistolAutoFocus
+                ? 'border-brand bg-brand text-on-brand'
+                : 'border-line bg-bg text-muted hover:text-ink'
+            }`}
+          >
+            {isBarcodeEvent ? <Barcode className="h-3.5 w-3.5" /> : <QrCode className="h-3.5 w-3.5" />}
+            Auto-foco pistola {usbPistolAutoFocus ? 'ON' : 'OFF'}
+          </button>
+        </div>
+
+        <form onSubmit={handleManualSubmit} className="flex flex-col gap-2 sm:flex-row">
+          <input
+            ref={manualInputRef}
+            id="manual-code-input"
+            type="text"
+            value={manualCode}
+            onChange={(e) => setManualCode(e.target.value)}
+            placeholder="Escanea con pistola USB/Bluetooth o escribe el código (ej. EVT-8F3K9A)..."
+            autoComplete="off"
+            autoCapitalize="characters"
+            spellCheck={false}
+            className="flex-1 rounded-xl border-2 border-line bg-bg px-4 py-3 font-mono text-base font-bold text-ink uppercase placeholder:font-sans placeholder:text-sm placeholder:font-normal placeholder:normal-case placeholder:text-muted/70 focus:border-brand focus:ring-2 focus:ring-brand/25 focus:outline-none"
+          />
+          <button
+            type="submit"
+            disabled={validatingManual || !manualCode.trim()}
+            className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-brand px-6 py-3 text-sm font-bold text-on-brand transition hover:bg-brand-hover active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            {validatingManual ? (
+              <>
+                <RefreshCw className="h-4 w-4 animate-spin" />
+                Validando...
+              </>
+            ) : (
+              'Validar código'
+            )}
+          </button>
+        </form>
+      </section>
+
       {/* Panel de Cámara + Controles profesionales */}
       <section className="overflow-hidden rounded-2xl border border-line bg-surface">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3.5 sm:px-5">
@@ -1430,7 +1530,9 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
               <Camera className="h-12 w-12 text-[#526480]" />
               <p className="mt-2 text-sm font-semibold text-white">Cámara en pausa</p>
               <p className="mt-1 text-xs text-[#CBD5E1]">
-                Pulsa &quot;Activar cámara&quot; para escanear códigos QR en tiempo real.
+                {isBarcodeEvent
+                  ? 'Usa tu pistola lectora USB arriba o pulsa "Activar cámara" si prefieres leer con cámara.'
+                  : 'Pulsa "Activar cámara" para escanear códigos QR en tiempo real.'}
               </p>
             </div>
           )}
@@ -1441,39 +1543,6 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
             {cameraError}
           </div>
         )}
-
-        {/* Entrada manual directa por código */}
-        <form onSubmit={handleManualSubmit} className="border-t border-line bg-bg p-4 sm:p-5">
-          <label
-            htmlFor="manual-code-input"
-            className="mb-2 flex items-center gap-1.5 text-sm font-bold text-ink"
-          >
-            <Keyboard className="h-4 w-4 text-brand-accent" />
-            Validación rápida por Código Único o token QR
-          </label>
-          <div className="flex flex-col gap-2.5 sm:flex-row">
-            <input
-              id="manual-code-input"
-              type="text"
-              value={manualCode}
-              onChange={(e) => setManualCode(e.target.value)}
-              placeholder="Ej. EVT-8F3K9A"
-              autoComplete="off"
-              className="flex-1 rounded-xl border border-line bg-surface px-4 py-3 font-mono text-base font-bold text-ink placeholder:font-sans placeholder:font-normal placeholder:text-muted/70 focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
-            />
-            <button
-              type="submit"
-              disabled={!manualCode.trim() || validatingManual}
-              className="rounded-xl bg-brand px-6 py-3 text-base font-bold text-on-brand transition hover:bg-brand-hover active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
-            >
-              {validatingManual
-                ? 'Validando...'
-                : inspectMode
-                  ? 'Consultar código'
-                  : 'Validar código'}
-            </button>
-          </div>
-        </form>
       </section>
 
       {/* Búsqueda manual de respaldo en puerta (sin batería / pantalla rota) */}

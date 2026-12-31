@@ -19,6 +19,7 @@
     "exceljs": "^4.4.0",
     "express": "^5.1.0",
     "html5-qrcode": "^2.3.8",
+    "jsbarcode": "^3.12.3",
     "lucide-react": "^0.511.0",
     "multer": "^2.0.0",
     "nodemailer": "^11.1.0",

@@ -305,6 +305,7 @@ export async function ensureSchema() {
           alerted_thresholds TEXT NOT NULL DEFAULT '[]',
           seat_map_enabled INTEGER NOT NULL DEFAULT 0,
           signing_key_version INTEGER NOT NULL DEFAULT 1,
+          code_format TEXT NOT NULL DEFAULT 'qr',
           created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
       `);
@@ -324,6 +325,7 @@ export async function ensureSchema() {
         ['alerted_thresholds', "TEXT NOT NULL DEFAULT '[]'"],
         ['seat_map_enabled', 'INTEGER NOT NULL DEFAULT 0'],
         ['signing_key_version', 'INTEGER NOT NULL DEFAULT 1'],
+        ['code_format', "TEXT NOT NULL DEFAULT 'qr'"],
       ]);
       await db.execute(`CREATE INDEX IF NOT EXISTS idx_events_owner ON events (owner_manager_id)`);
 
@@ -671,6 +673,10 @@ function mapManagerRow(row) {
   };
 }
 
+function normalizeCodeFormat(raw) {
+  return String(raw ?? '').trim().toLowerCase() === 'barcode' ? 'barcode' : 'qr';
+}
+
 function mapEventRow(row, includePassword = false, globalLogo = '', adminUsername = '') {
   if (!row) return null;
   const plainPassword = decryptAtRest(String(row.access_password ?? ''));
@@ -706,6 +712,7 @@ function mapEventRow(row, includePassword = false, globalLogo = '', adminUsernam
     organizer_username: organizerUsername,
     organizer_name: organizerName,
     anti_passback_minutes: Number(row.anti_passback_minutes ?? 0),
+    code_format: normalizeCodeFormat(row.code_format),
     created_at: String(row.created_at ?? ''),
     has_password: Boolean(plainPassword),
     stats: {
@@ -1465,6 +1472,7 @@ export async function listEvents(includePassword = false, ownerManagerId = null)
           e.logo_data_url,
           e.owner_manager_id,
           e.anti_passback_minutes,
+          e.code_format,
           e.access_password,
           e.created_at,
           m.username AS owner_username,
@@ -1507,6 +1515,7 @@ export async function getEventBySlug(slug, includePassword = false) {
           e.logo_data_url,
           e.owner_manager_id,
           e.anti_passback_minutes,
+          e.code_format,
           e.access_password,
           e.created_at,
           m.username AS owner_username,
@@ -1564,6 +1573,7 @@ export async function createEvent(
     ubicacion = '',
     access_password = '',
     anti_passback_minutes = 0,
+    code_format = 'qr',
   },
   ownerManagerId = null
 ) {
@@ -1600,6 +1610,7 @@ export async function createEvent(
     0,
     Math.min(1440, Number.parseInt(String(anti_passback_minutes ?? '0'), 10) || 0)
   );
+  const cleanCodeFormat = normalizeCodeFormat(code_format);
 
   if (!cleanTitulo) {
     throw new Error('El nombre del evento es obligatorio.');
@@ -1634,8 +1645,8 @@ export async function createEvent(
   }
 
   await db.execute({
-    sql: `INSERT INTO events (slug, titulo, fecha, event_date, ubicacion, access_password, owner_manager_id, anti_passback_minutes)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    sql: `INSERT INTO events (slug, titulo, fecha, event_date, ubicacion, access_password, owner_manager_id, anti_passback_minutes, code_format)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     args: [
       candidateSlug,
       cleanTitulo,
@@ -1645,6 +1656,7 @@ export async function createEvent(
       storedPassword,
       ownerId,
       cleanAntiPassback,
+      cleanCodeFormat,
     ],
   });
 
@@ -1653,7 +1665,15 @@ export async function createEvent(
 
 export async function updateEventBySlug(
   slug,
-  { titulo = '', fecha = '', event_date, ubicacion = '', access_password, anti_passback_minutes }
+  {
+    titulo = '',
+    fecha = '',
+    event_date,
+    ubicacion = '',
+    access_password,
+    anti_passback_minutes,
+    code_format,
+  }
 ) {
   await ensureSchema();
   const db = getDb();
@@ -1675,6 +1695,8 @@ export async function updateEventBySlug(
     anti_passback_minutes !== undefined
       ? Math.max(0, Math.min(1440, Number.parseInt(String(anti_passback_minutes), 10) || 0))
       : existing.anti_passback_minutes;
+  const nextCodeFormat =
+    code_format !== undefined ? normalizeCodeFormat(code_format) : existing.code_format || 'qr';
 
   let nextStoredPassword = existing.access_password
     ? encryptAtRest(existing.access_password)
@@ -1700,7 +1722,7 @@ export async function updateEventBySlug(
 
   await db.execute({
     sql: `UPDATE events
-          SET titulo = ?, fecha = ?, event_date = ?, ubicacion = ?, access_password = ?, anti_passback_minutes = ?
+          SET titulo = ?, fecha = ?, event_date = ?, ubicacion = ?, access_password = ?, anti_passback_minutes = ?, code_format = ?
           WHERE id = ?`,
     args: [
       nextTitulo,
@@ -1709,6 +1731,7 @@ export async function updateEventBySlug(
       nextUbicacion,
       nextStoredPassword,
       nextAntiPassback,
+      nextCodeFormat,
       existing.id,
     ],
   });
@@ -3877,6 +3900,7 @@ export async function getUserTicketsByEmail(rawEmail, isVerified = true) {
           e.fecha AS event_fecha,
           e.event_date AS event_date,
           e.ubicacion AS event_ubicacion,
+          e.code_format AS event_code_format,
           e.logo_data_url AS event_logo_data_url,
           e.owner_manager_id AS event_owner_manager_id,
           m.username AS owner_username,
@@ -3945,6 +3969,7 @@ export async function getUserTicketsByEmail(rawEmail, isVerified = true) {
         event_date: String(row.event_date ?? ''),
         resolved_date: resolvedDate,
         ubicacion: String(row.event_ubicacion ?? ''),
+        code_format: normalizeCodeFormat(row.event_code_format),
         organizer_username:
           row.event_owner_manager_id !== null && row.event_owner_manager_id !== undefined
             ? String(row.owner_username ?? '')
@@ -4028,6 +4053,7 @@ export async function getUserSingleTicket(rawEmail, attendeeId) {
           e.fecha AS event_fecha,
           e.event_date AS event_date,
           e.ubicacion AS event_ubicacion,
+          e.code_format AS event_code_format,
           e.logo_data_url AS event_logo_data_url,
           e.owner_manager_id AS event_owner_manager_id,
           m.username AS owner_username,
@@ -4069,6 +4095,7 @@ export async function getUserSingleTicket(rawEmail, attendeeId) {
       fecha: String(row.event_fecha ?? ''),
       event_date: String(row.event_date ?? ''),
       ubicacion: String(row.event_ubicacion ?? ''),
+      code_format: normalizeCodeFormat(row.event_code_format),
       organizer_username:
         row.event_owner_manager_id !== null && row.event_owner_manager_id !== undefined
           ? String(row.owner_username ?? '')

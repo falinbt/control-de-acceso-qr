@@ -9,10 +9,12 @@ import {
   CheckCircle2,
   Scissors,
   Users,
+  QrCode,
+  Barcode,
 } from 'lucide-react';
-import type { Attendee, EventItem, EventSettings } from '../types';
+import type { Attendee, CodeFormat, EventItem, EventSettings } from '../types';
 import { resetEventLogo, updateEvent, uploadEventLogo } from '../api';
-import { generateBrandedQrDataUrl } from '../utils/qr';
+import { generateTicketCodeDataUrl } from '../utils/qr';
 import { BrandingSection } from './BrandingSection';
 import { DEFAULT_LOGO_URL } from './BrandLogo';
 
@@ -44,12 +46,13 @@ export const ImprimirTab: React.FC<ImprimirTabProps> = ({
   const [downloadingZip, setDownloadingZip] = useState(false);
 
   const effectiveLogo = eventLogoUrl || DEFAULT_LOGO_URL;
+  const activeCodeFormat: CodeFormat = form.code_format === 'barcode' ? 'barcode' : 'qr';
 
   useEffect(() => {
     setForm(eventSettings);
   }, [eventSettings]);
 
-  // Generar códigos QR de alta resolución (Nivel H) con el logo incrustado en el centro
+  // Generar códigos QR (Nivel H + logo) o Código de barras CODE 128 según el formato del evento
   useEffect(() => {
     let cancelled = false;
 
@@ -57,8 +60,10 @@ export const ImprimirTab: React.FC<ImprimirTabProps> = ({
       const nextMap: Record<string, string> = {};
       for (const a of attendees) {
         try {
-          nextMap[a.codigo_unico] = await generateBrandedQrDataUrl(
+          nextMap[a.codigo_unico] = await generateTicketCodeDataUrl(
+            activeCodeFormat,
             a.qr_token || a.codigo_unico,
+            a.codigo_unico,
             effectiveLogo,
             480
           );
@@ -80,7 +85,7 @@ export const ImprimirTab: React.FC<ImprimirTabProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [attendees, effectiveLogo]);
+  }, [attendees, effectiveLogo, activeCodeFormat]);
 
   async function handleSaveSettings(e: React.FormEvent) {
     e.preventDefault();
@@ -94,6 +99,8 @@ export const ImprimirTab: React.FC<ImprimirTabProps> = ({
         fecha: res.event.fecha,
         event_date: res.event.event_date,
         ubicacion: res.event.ubicacion,
+        anti_passback_minutes: res.event.anti_passback_minutes,
+        code_format: res.event.code_format || 'qr',
       });
       setSavedNotice(true);
       setTimeout(() => setSavedNotice(false), 2500);
@@ -274,6 +281,36 @@ export const ImprimirTab: React.FC<ImprimirTabProps> = ({
               />
             </div>
           </div>
+
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3 text-xs">
+            <span className="font-semibold text-muted">Formato del código en las entradas:</span>
+            <div className="inline-flex rounded-xl border border-line bg-surface p-1 font-bold">
+              <button
+                type="button"
+                onClick={() => handleFieldChange('code_format', 'qr')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
+                  activeCodeFormat === 'qr'
+                    ? 'bg-brand text-on-brand'
+                    : 'text-muted hover:text-ink'
+                }`}
+              >
+                <QrCode className="h-3.5 w-3.5" />
+                Código QR
+              </button>
+              <button
+                type="button"
+                onClick={() => handleFieldChange('code_format', 'barcode')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
+                  activeCodeFormat === 'barcode'
+                    ? 'bg-brand text-on-brand'
+                    : 'text-muted hover:text-ink'
+                }`}
+              >
+                <Barcode className="h-3.5 w-3.5" />
+                Código de barras (Code 128)
+              </button>
+            </div>
+          </div>
         </form>
 
         {attendees.length > 0 && (
@@ -365,18 +402,28 @@ export const ImprimirTab: React.FC<ImprimirTabProps> = ({
                     )}
                   </div>
 
-                  {/* Bloque QR siempre sobre fondo blanco puro con quiet zone */}
+                  {/* Bloque QR o Código de Barras siempre sobre fondo blanco puro con quiet zone */}
                   <div className="flex shrink-0 flex-col items-center">
                     <div className="rounded-lg border border-[#DCE4F2] bg-white p-1.5">
                       {qrMap[attendee.codigo_unico] ? (
                         <img
                           src={qrMap[attendee.codigo_unico]}
-                          alt={`QR ${attendee.codigo_unico}`}
-                          className="ticket-qr-img block"
+                          alt={`${activeCodeFormat === 'barcode' ? 'Código de barras' : 'QR'} ${attendee.codigo_unico}`}
+                          className={
+                            activeCodeFormat === 'barcode'
+                              ? 'block h-[2.1cm] w-[5.2cm] object-contain'
+                              : 'ticket-qr-img block'
+                          }
                         />
                       ) : (
-                        <div className="ticket-qr-img flex items-center justify-center bg-[#F7F9FC] text-xs text-[#526480]">
-                          QR...
+                        <div
+                          className={
+                            activeCodeFormat === 'barcode'
+                              ? 'flex h-[2.1cm] w-[5.2cm] items-center justify-center bg-[#F7F9FC] text-xs text-[#526480]'
+                              : 'ticket-qr-img flex items-center justify-center bg-[#F7F9FC] text-xs text-[#526480]'
+                          }
+                        >
+                          {activeCodeFormat === 'barcode' ? 'Barras...' : 'QR...'}
                         </div>
                       )}
                     </div>

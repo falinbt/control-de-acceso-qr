@@ -1,4 +1,6 @@
 import QRCode from 'qrcode';
+import JsBarcode from 'jsbarcode';
+import type { CodeFormat } from '../types';
 
 export const DEFAULT_LOGO_URL = '/logo.png';
 
@@ -100,4 +102,38 @@ export async function generateBrandedQrDataUrl(
   }
 
   return canvas.toDataURL('image/png');
+}
+
+/**
+ * Genera un Código de Barras profesional (CODE 128) en Data URL (PNG)
+ * sobre fondo blanco puro (#FFFFFF) con quiet zone generosa para lectores láser/2D USB/Bluetooth.
+ */
+export function generateBarcodeDataUrl(code: string): string {
+  const clean = String(code || '').trim().toUpperCase();
+  if (!clean) return '';
+  const canvas = document.createElement('canvas');
+  JsBarcode(canvas, clean, {
+    format: 'CODE128',
+    displayValue: false,
+    background: '#FFFFFF',
+    lineColor: '#0B1F44',
+    width: 3,
+    height: 115,
+    margin: 18,
+  });
+  return canvas.toDataURL('image/png');
+}
+
+/** Genera QR o Código de barras CODE 128 según el formato del evento */
+export async function generateTicketCodeDataUrl(
+  format: CodeFormat | undefined,
+  qrPayload: string,
+  codigoUnico: string,
+  logoSrc?: string | null,
+  size = 520
+): Promise<string> {
+  if (format === 'barcode') {
+    return generateBarcodeDataUrl(codigoUnico);
+  }
+  return generateBrandedQrDataUrl(qrPayload || codigoUnico, logoSrc, size);
 }

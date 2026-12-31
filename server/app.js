@@ -1038,6 +1038,7 @@ app.get(
       ubicacion: ticket.event.ubicacion,
       logoUrl: ticket.event.logo_url,
       organizerUsername: ticket.event.organizer_username,
+      codeFormat: ticket.event.code_format,
     });
 
     const namePart =
@@ -1540,6 +1541,7 @@ app.put(
       event_date: req.body?.event_date,
       ubicacion: req.body?.ubicacion,
       anti_passback_minutes: req.body?.anti_passback_minutes,
+      code_format: req.body?.code_format,
     };
     if (
       (req.session.role === 'admin' || req.session.role === 'manager') &&
@@ -1961,6 +1963,7 @@ app.get(
           : req.event.ubicacion,
       logoUrl: req.event.effective_logo_url,
       organizerUsername: req.event.organizer_username,
+      codeFormat: req.event.code_format,
     };
 
     const zipBuffer = await buildQrZipBuffer(attendees, eventSettings);

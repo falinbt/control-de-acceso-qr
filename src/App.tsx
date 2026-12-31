@@ -321,6 +321,7 @@ export function App() {
           event_date: res.event.event_date || '',
           ubicacion: res.event.ubicacion,
           anti_passback_minutes: res.event.anti_passback_minutes || 0,
+          code_format: res.event.code_format || 'qr',
         });
         document.title = `${res.event.titulo} · Control de Acceso QR`;
       })
@@ -888,6 +889,7 @@ export function App() {
               eventSlug={selectedSlug}
               eventTitle={eventTitleDisplay}
               logoUrl={activeEventLogo}
+              codeFormat={currentEvent?.code_format || 'qr'}
               antiPassbackMinutes={currentEvent?.anti_passback_minutes || 0}
               customTags={customTags}
               stats={stats}

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import QRCode from 'qrcode';
+import JsBarcode from 'jsbarcode';
 import { Resvg } from '@resvg/resvg-js';
 
 const require = createRequire(import.meta.url);
@@ -93,11 +94,46 @@ function wrapText(text, maxCharsPerLine, maxLines = 3) {
   return lines.slice(0, maxLines);
 }
 
+function buildCode128SvgBlock(rawCode, boxX, boxY, boxW, boxH) {
+  const holder = {};
+  JsBarcode(holder, rawCode, { format: 'CODE128' });
+  const binary = holder.encodings?.[0]?.data || '';
+  if (!binary) return '';
+
+  const quietModules = 10;
+  const totalModules = binary.length + quietModules * 2;
+  const innerPadX = 16;
+  const innerPadY = 24;
+  const availW = boxW - innerPadX * 2;
+  const availH = boxH - innerPadY * 2;
+  const modW = availW / totalModules;
+  const startX = boxX + innerPadX + quietModules * modW;
+  const barY = boxY + innerPadY;
+
+  const rects = [];
+  let i = 0;
+  while (i < binary.length) {
+    if (binary[i] === '1') {
+      let run = 1;
+      while (i + run < binary.length && binary[i + run] === '1') run++;
+      const rx = (startX + i * modW).toFixed(2);
+      const rw = (run * modW).toFixed(2);
+      rects.push(
+        `<rect x="${rx}" y="${barY}" width="${rw}" height="${availH}" fill="#0B1F44" />`
+      );
+      i += run;
+    } else {
+      i++;
+    }
+  }
+  return rects.join('\n');
+}
+
 /**
  * Renderiza la entrada completa en PNG (1080x560 px) con:
  * - Paleta corporativa minimalista azul institucional #003DA5 y blanco #FFFFFF
  * - Logo personalizado de la empresa/evento (o logo oficial por defecto) en cabecera y dentro del QR
- * - QR obligatorio con corrección de errores Nivel H (30%), módulos #0B1F44 sobre fondo #FFFFFF
+ * - Soporte para Código QR (Nivel H + quiet zone) o Código de barras profesional (CODE 128)
  */
 export async function renderFullTicketPng(attendee, eventSettings = {}) {
   const width = 1080;
@@ -106,10 +142,11 @@ export async function renderFullTicketPng(attendee, eventSettings = {}) {
   const titulo = String(eventSettings.titulo || '').trim() || 'ENTRADA DE ACCESO';
   const fecha = String(eventSettings.fecha || '').trim();
   const ubicacion = String(eventSettings.ubicacion || '').trim();
+  const codeFormat = String(eventSettings.codeFormat || 'qr').toLowerCase() === 'barcode' ? 'barcode' : 'qr';
   const organizerUsername = String(eventSettings.organizerUsername || '').trim();
   const headerSubtitle = organizerUsername
-    ? `ENTRADA QR · ORGANIZA @${organizerUsername.toUpperCase()}`
-    : 'ENTRADA · CONTROL DE ACCESO QR';
+    ? `ENTRADA ${codeFormat === 'barcode' ? 'CÓDIGO DE BARRAS' : 'QR'} · ORGANIZA @${organizerUsername.toUpperCase()}`
+    : `ENTRADA · CONTROL DE ACCESO ${codeFormat === 'barcode' ? 'BARRAS' : 'QR'}`;
   const logoDataUrl =
     (typeof eventSettings.logoUrl === 'string' && eventSettings.logoUrl.startsWith('data:image/')
       ? eventSettings.logoUrl
@@ -121,16 +158,19 @@ export async function renderFullTicketPng(attendee, eventSettings = {}) {
   const qrPayload = String(attendee.qr_token || '').trim() || codigoUnico;
   const email = String(attendee.email || '').trim();
 
-  // QR compacto Nivel H con quiet zone estándar (margin: 4) para escaneo instantáneo
-  const qrDataUrl = await QRCode.toDataURL(qrPayload, {
-    width: 380,
-    margin: 4,
-    errorCorrectionLevel: 'H',
-    color: {
-      dark: '#0B1F44',
-      light: '#FFFFFF',
-    },
-  });
+  // QR compacto Nivel H con quiet zone estándar (margin: 4) solo si el evento usa QR
+  const qrDataUrl =
+    codeFormat === 'qr'
+      ? await QRCode.toDataURL(qrPayload, {
+          width: 380,
+          margin: 4,
+          errorCorrectionLevel: 'H',
+          color: {
+            dark: '#0B1F44',
+            light: '#FFFFFF',
+          },
+        })
+      : '';
 
   const nameFontSize = fullName.length > 34 ? 36 : fullName.length > 22 ? 42 : 48;
   const maxChars = fullName.length > 34 ? 26 : fullName.length > 22 ? 22 : 19;
@@ -208,6 +248,22 @@ export async function renderFullTicketPng(attendee, eventSettings = {}) {
     `
     : '';
 
+  // Bloque visual de código: QR Nivel H o Código de barras CODE 128 sobre blanco puro
+  const codeBlockSvg =
+    codeFormat === 'barcode'
+      ? `
+    <!-- Marco blanco puro de Código de Barras Code 128 (lectura láser/2D profesional) -->
+    <rect x="708" y="182" width="338" height="224" rx="20" fill="#FFFFFF" stroke="#DCE4F2" stroke-width="2" />
+    ${buildCode128SvgBlock(codigoUnico, 708, 182, 338, 200)}
+    <text x="877" y="392" text-anchor="middle" font-family="Inter, sans-serif" font-size="13" font-weight="700" letter-spacing="1.4" fill="#526480">CODE 128 · PISTOLA / CÁMARA</text>
+      `
+      : `
+    <!-- Marco blanco puro del QR (alto contraste garantizado) -->
+    <rect x="732" y="150" width="290" height="290" rx="20" fill="#FFFFFF" stroke="#DCE4F2" stroke-width="2" />
+    <image href="${qrDataUrl}" x="747" y="165" width="260" height="260" />
+    ${qrCenterLogoSvg}
+      `;
+
   const svg = `
 <svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
   <defs>
@@ -227,7 +283,7 @@ export async function renderFullTicketPng(attendee, eventSettings = {}) {
     <text x="64" y="96" font-family="Inter, sans-serif" font-size="30" font-weight="800" fill="#FFFFFF">${escapeXml(titleDisplay)}</text>
     ${headerLogoSvg}
 
-    <!-- Zona derecha limpia para el QR -->
+    <!-- Zona derecha limpia para el código -->
     <rect x="690" y="122" width="374" height="${height - 138}" fill="#F7F9FC" />
 
     <!-- Etiqueta Tipo de Entrada en azul suave institucional -->
@@ -244,12 +300,9 @@ export async function renderFullTicketPng(attendee, eventSettings = {}) {
     <!-- Línea discontinua de corte -->
     <line x1="690" y1="132" x2="690" y2="${height - 24}" stroke="#DCE4F2" stroke-width="3" stroke-dasharray="10 8" />
 
-    <!-- Marco blanco puro del QR (alto contraste garantizado) -->
-    <rect x="732" y="150" width="290" height="290" rx="20" fill="#FFFFFF" stroke="#DCE4F2" stroke-width="2" />
-    <image href="${qrDataUrl}" x="747" y="165" width="260" height="260" />
-    ${qrCenterLogoSvg}
+    ${codeBlockSvg}
 
-    <!-- Código único debajo del QR -->
+    <!-- Código único debajo del QR / código de barras -->
     <rect x="742" y="458" width="270" height="50" rx="12" fill="#0B1F44" />
     <text x="877" y="491" text-anchor="middle" font-family="Inter, sans-serif" font-size="23" font-weight="800" letter-spacing="2" fill="#FFFFFF">${escapeXml(codigoUnico)}</text>
   </g>

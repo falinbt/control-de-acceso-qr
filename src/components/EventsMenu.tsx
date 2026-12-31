@@ -28,9 +28,12 @@ import {
   X,
   PauseCircle,
   PlayCircle,
+  QrCode,
+  Barcode,
 } from 'lucide-react';
 import type {
   AdminRegisteredUser,
+  CodeFormat,
   CustomTag,
   EventItem,
   LegalPageId,
@@ -116,6 +119,7 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
   const [ubicacion, setUbicacion] = useState('');
   const [accessPassword, setAccessPassword] = useState('');
   const [antiPassback, setAntiPassback] = useState('0');
+  const [codeFormat, setCodeFormat] = useState<CodeFormat>('qr');
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -253,6 +257,7 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
         ubicacion: ubicacion.trim(),
         access_password: accessPassword.trim(),
         anti_passback_minutes: Number.parseInt(antiPassback, 10) || 0,
+        code_format: codeFormat,
       });
       setTitulo('');
       setEventDate('');
@@ -260,6 +265,7 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
       setUbicacion('');
       setAccessPassword('');
       setAntiPassback('0');
+      setCodeFormat('qr');
       setShowNewPassword(false);
       await onEventsChanged();
       onSelectEvent(res.event.slug);
@@ -771,6 +777,70 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                 </div>
               </div>
 
+              {/* Formato del código de acceso: QR o Código de barras profesional (Code 128) */}
+              <div className="rounded-xl border border-line bg-bg p-4">
+                <p className="mb-2 text-xs font-bold text-ink">
+                  Formato de los códigos de acceso de este evento
+                </p>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={() => setCodeFormat('qr')}
+                    className={`flex items-start gap-3 rounded-xl border p-3.5 text-left transition ${
+                      codeFormat === 'qr'
+                        ? 'border-brand bg-brand-soft ring-2 ring-brand/20'
+                        : 'border-line bg-surface hover:border-brand-accent/40'
+                    }`}
+                  >
+                    <div
+                      className={`rounded-lg p-2 ${
+                        codeFormat === 'qr'
+                          ? 'bg-brand text-on-brand'
+                          : 'bg-bg text-muted'
+                      }`}
+                    >
+                      <QrCode className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <p className="text-sm font-bold text-ink">Código QR (compacto)</p>
+                      <p className="mt-0.5 text-xs text-muted">
+                        Ideal para escanear con cámara de móvil/tablet y lectores 2D. Incluye logo
+                        centrado y firma criptográfica.
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setCodeFormat('barcode')}
+                    className={`flex items-start gap-3 rounded-xl border p-3.5 text-left transition ${
+                      codeFormat === 'barcode'
+                        ? 'border-brand bg-brand-soft ring-2 ring-brand/20'
+                        : 'border-line bg-surface hover:border-brand-accent/40'
+                    }`}
+                  >
+                    <div
+                      className={`rounded-lg p-2 ${
+                        codeFormat === 'barcode'
+                          ? 'bg-brand text-on-brand'
+                          : 'bg-bg text-muted'
+                      }`}
+                    >
+                      <Barcode className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <p className="text-sm font-bold text-ink">
+                        Código de barras (Code 128)
+                      </p>
+                      <p className="mt-0.5 text-xs text-muted">
+                        Ideal para lectores láser / pistolas USB o Bluetooth profesionales en
+                        puerta (lectura instantánea sin cámara).
+                      </p>
+                    </div>
+                  </button>
+                </div>
+              </div>
+
               {/* Contraseña exclusiva para este evento */}
               <div className="rounded-xl border border-brand-accent/25 bg-brand-soft p-4">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
@@ -886,9 +956,24 @@ export const EventsMenu: React.FC<EventsMenuProps> = ({
                             <BrandLogo src={cardLogo} alt={ev.titulo} size="sm" />
                           )}
                           <div className="min-w-0">
-                            <h4 className="truncate text-lg leading-snug font-bold text-ink">
-                              {ev.titulo}
-                            </h4>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <h4 className="truncate text-lg leading-snug font-bold text-ink">
+                                {ev.titulo}
+                              </h4>
+                              <span className="inline-flex items-center gap-1 rounded-md border border-line bg-bg px-1.5 py-0.5 text-[10px] font-bold text-muted uppercase">
+                                {ev.code_format === 'barcode' ? (
+                                  <>
+                                    <Barcode className="h-3 w-3 text-brand-accent" />
+                                    Barras
+                                  </>
+                                ) : (
+                                  <>
+                                    <QrCode className="h-3 w-3 text-brand-accent" />
+                                    QR
+                                  </>
+                                )}
+                              </span>
+                            </div>
                             {isAdmin && (ev.organizer_username || ev.owner_username) && (
                               <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
                                 <span className="text-[11px] font-semibold text-brand-accent">

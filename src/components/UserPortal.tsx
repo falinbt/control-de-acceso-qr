@@ -31,7 +31,7 @@ import {
 } from '../api';
 import type { LegalPageId, UserTicket, UserTicketsResponse } from '../types';
 import type { ThemePreference } from '../utils/theme';
-import { generateBrandedQrDataUrl } from '../utils/qr';
+import { generateTicketCodeDataUrl } from '../utils/qr';
 import { BrandLogo, DEFAULT_LOGO_URL } from './BrandLogo';
 import { ThemeToggle } from './ThemeToggle';
 import { LegalFooter } from './LegalFooter';
@@ -172,8 +172,10 @@ export const UserPortal: React.FC<UserPortalProps> = ({
         const key = `${t.id}:${t.codigo_unico}`;
         const effectiveLogo = t.event.logo_url || logoUrl || DEFAULT_LOGO_URL;
         try {
-          next[key] = await generateBrandedQrDataUrl(
+          next[key] = await generateTicketCodeDataUrl(
+            t.event.code_format || 'qr',
             t.qr_token || t.codigo_unico,
+            t.codigo_unico,
             effectiveLogo,
             520
           );
@@ -480,21 +482,27 @@ export const UserPortal: React.FC<UserPortalProps> = ({
               <button
                 type="button"
                 onClick={() => setZoomTicket(ticket)}
-                title="Ampliar QR a pantalla completa para enseñar en puerta"
+                title="Ampliar pase a pantalla completa para enseñar en puerta"
                 className="group relative rounded-xl border border-line bg-white p-2 transition hover:border-brand-accent"
               >
                 {qrSrc ? (
                   <img
                     src={qrSrc}
-                    alt={`QR ${ticket.codigo_unico}`}
+                    alt={`${ticket.event.code_format === 'barcode' ? 'Código de barras' : 'QR'} ${ticket.codigo_unico}`}
                     draggable={false}
-                    className={`h-36 w-36 object-contain transition duration-150 ${
-                      privacyShield ? 'blur-lg' : ''
-                    }`}
+                    className={`${
+                      ticket.event.code_format === 'barcode'
+                        ? 'h-24 w-52 object-contain'
+                        : 'h-36 w-36 object-contain'
+                    } transition duration-150 ${privacyShield ? 'blur-lg' : ''}`}
                   />
                 ) : (
-                  <div className="flex h-36 w-36 items-center justify-center bg-white text-xs text-slate-400">
-                    Cargando QR...
+                  <div
+                    className={`flex items-center justify-center bg-white text-xs text-slate-400 ${
+                      ticket.event.code_format === 'barcode' ? 'h-24 w-52' : 'h-36 w-36'
+                    }`}
+                  >
+                    Cargando...
                   </div>
                 )}
                 <span className="absolute right-1.5 bottom-1.5 rounded-md bg-[#003DA5] p-1 text-white shadow-xs">
@@ -845,16 +853,18 @@ export const UserPortal: React.FC<UserPortalProps> = ({
               {zoomTicket.nombre} {zoomTicket.apellidos}
             </h3>
 
-            {/* QR grande sobre blanco puro con quiet zone generosa + velo de privacidad al perder foco / captura */}
+            {/* QR o Código de barras grande sobre blanco puro con quiet zone generosa + velo de privacidad */}
             <div className="relative mt-5 rounded-3xl border-2 border-[#DCE4F2] bg-[#FFFFFF] p-4 shadow-sm">
               {qrMap[`${zoomTicket.id}:${zoomTicket.codigo_unico}`] && (
                 <img
                   src={qrMap[`${zoomTicket.id}:${zoomTicket.codigo_unico}`]}
-                  alt={`QR ${zoomTicket.codigo_unico}`}
+                  alt={`${zoomTicket.event.code_format === 'barcode' ? 'Código de barras' : 'QR'} ${zoomTicket.codigo_unico}`}
                   draggable={false}
-                  className={`h-72 w-72 object-contain transition duration-150 sm:h-80 sm:w-80 ${
-                    privacyShield ? 'blur-xl' : ''
-                  }`}
+                  className={`${
+                    zoomTicket.event.code_format === 'barcode'
+                      ? 'h-40 w-80 max-w-full object-contain sm:h-44 sm:w-96'
+                      : 'h-72 w-72 object-contain sm:h-80 sm:w-80'
+                  } transition duration-150 ${privacyShield ? 'blur-xl' : ''}`}
                 />
               )}
 
