@@ -78,6 +78,7 @@ interface ScanHistoryItem {
 const BURST_COOLDOWN_MS = 1800;
 const NORMAL_COOLDOWN_MS = 2500;
 const SCANNER_ELEMENT_ID = 'qr-reader-viewport';
+const PREFERRED_CAMERA_STORAGE_KEY = 'acceso_qr_preferred_camera_id';
 
 function formatMinutesAgo(minutesAgo: number | null | undefined): string {
   if (minutesAgo === null || minutesAgo === undefined || !Number.isFinite(minutesAgo)) {
@@ -117,7 +118,15 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
   const [cameraStarting, setCameraStarting] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [cameras, setCameras] = useState<Array<{ id: string; label: string }>>([]);
-  const [selectedCameraId, setSelectedCameraId] = useState<string>('');
+  const [loadingCameras, setLoadingCameras] = useState(false);
+  const [selectedCameraId, setSelectedCameraId] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem(PREFERRED_CAMERA_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [activeCameraLabel, setActiveCameraLabel] = useState<string>('');
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [torchOn, setTorchOn] = useState(false);
   const [torchNotice, setTorchNotice] = useState<string | null>(null);
@@ -412,6 +421,51 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
     [eventSlug, onScanCompleted, playFeedbackForStatus, triggerCooldown]
   );
 
+  const refreshCameraDevices = useCallback(async () => {
+    setLoadingCameras(true);
+    try {
+      let list: Array<{ id: string; label: string }> = [];
+
+      if (navigator.mediaDevices?.enumerateDevices) {
+        const mediaDevices = await navigator.mediaDevices.enumerateDevices();
+        const videoInputs = mediaDevices.filter((d) => d.kind === 'videoinput' && d.deviceId);
+        list = videoInputs.map((d, idx) => ({
+          id: d.deviceId,
+          label: d.label?.trim() || `Cámara ${idx + 1}`,
+        }));
+      }
+
+      if (list.length === 0) {
+        const devices = await Html5Qrcode.getCameras();
+        if (Array.isArray(devices)) {
+          list = devices.map((d, idx) => ({
+            id: d.id,
+            label: d.label?.trim() || `Cámara ${idx + 1}`,
+          }));
+        }
+      }
+
+      // Deduplicar por deviceId conservando el orden
+      const seen = new Set<string>();
+      const unique = list.filter((c) => {
+        if (!c.id || seen.has(c.id)) return false;
+        seen.add(c.id);
+        return true;
+      });
+
+      if (isMountedRef.current) {
+        setCameras(unique);
+      }
+      return unique;
+    } catch {
+      return [];
+    } finally {
+      if (isMountedRef.current) {
+        setLoadingCameras(false);
+      }
+    }
+  }, []);
+
   const stopCamera = useCallback(async () => {
     const instance = scannerRef.current;
     if (instance) {
@@ -428,6 +482,7 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
     if (isMountedRef.current) {
       setCameraActive(false);
       setTorchOn(false);
+      setActiveCameraLabel('');
     }
   }, []);
 
@@ -440,6 +495,16 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
 
       await stopCamera();
 
+      const scanConfig = {
+        fps: 12,
+        qrbox: (viewfinderWidth: number, viewfinderHeight: number) => {
+          const minEdge = Math.min(viewfinderWidth, viewfinderHeight);
+          const size = Math.max(180, Math.floor(minEdge * 0.75));
+          return { width: size, height: size };
+        },
+        aspectRatio: 1.0,
+      };
+
       try {
         const container = document.getElementById(SCANNER_ELEMENT_ID);
         if (!container) {
@@ -449,39 +514,50 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
         const html5QrCode = new Html5Qrcode(SCANNER_ELEMENT_ID);
         scannerRef.current = html5QrCode;
 
+        const targetFacing = overrideFacing || facingMode;
+        const explicitId = preferredCameraId?.trim() || '';
+
+        const onDecoded = (decodedText: string) => {
+          void executeValidation(decodedText, true);
+        };
+
         try {
-          const devices = await Html5Qrcode.getCameras();
-          if (isMountedRef.current && Array.isArray(devices)) {
-            setCameras(devices.map((d) => ({ id: d.id, label: d.label || 'Cámara' })));
+          const cameraConfig = explicitId
+            ? { deviceId: { exact: explicitId } }
+            : { facingMode: targetFacing };
+          await html5QrCode.start(cameraConfig, scanConfig, onDecoded, () => {});
+        } catch (firstErr) {
+          // Si la cámara USB/guardada ya no está conectada, hacemos fallback automático a facingMode
+          if (explicitId) {
+            try {
+              window.localStorage.removeItem(PREFERRED_CAMERA_STORAGE_KEY);
+            } catch {
+              // ignore
+            }
+            if (isMountedRef.current) setSelectedCameraId('');
+            await html5QrCode.start({ facingMode: targetFacing }, scanConfig, onDecoded, () => {});
+          } else {
+            throw firstErr;
           }
-        } catch {
-          // ignore
         }
 
-        const targetFacing = overrideFacing || facingMode;
-        const cameraConfig = preferredCameraId
-          ? preferredCameraId
-          : { facingMode: targetFacing };
+        // Tras conceder permiso de cámara, re-enumeramos para obtener los nombres reales de todas las cámaras conectadas
+        const detected = await refreshCameraDevices();
 
-        await html5QrCode.start(
-          cameraConfig,
-          {
-            fps: 12,
-            qrbox: (viewfinderWidth, viewfinderHeight) => {
-              const minEdge = Math.min(viewfinderWidth, viewfinderHeight);
-              const size = Math.max(180, Math.floor(minEdge * 0.75));
-              return { width: size, height: size };
-            },
-            aspectRatio: 1.0,
-          },
-          (decodedText) => {
-            void executeValidation(decodedText, true);
-          },
-          () => {}
-        );
+        const videoEl = document.querySelector(
+          `#${SCANNER_ELEMENT_ID} video`
+        ) as HTMLVideoElement | null;
+        const stream = videoEl?.srcObject as MediaStream | null;
+        const activeTrack = stream?.getVideoTracks()?.[0];
+        const activeDeviceId = activeTrack?.getSettings?.()?.deviceId || explicitId;
+        const matched = detected.find((c) => c.id === activeDeviceId);
 
         if (isMountedRef.current) {
           setCameraActive(true);
+          setActiveCameraLabel(matched?.label || activeTrack?.label || '');
+          if (explicitId && matched) {
+            setSelectedCameraId(matched.id);
+          }
         }
       } catch (err) {
         if (!isMountedRef.current) return;
@@ -494,7 +570,7 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
           setCameraError('El navegador requiere HTTPS para activar la cámara.');
         } else {
           setCameraError(
-            'No se pudo iniciar la cámara automáticamente. Pulsa "Activar cámara" o usa la validación manual.'
+            'No se pudo iniciar la cámara automáticamente. Selecciona otra cámara conectada, pulsa "Activar cámara" o usa la validación manual.'
           );
         }
         setCameraActive(false);
@@ -504,19 +580,39 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
         }
       }
     },
-    [executeValidation, facingMode, stopCamera]
+    [executeValidation, facingMode, refreshCameraDevices, stopCamera]
   );
 
   useEffect(() => {
     isMountedRef.current = true;
-    void startCamera();
+    void startCamera(selectedCameraId || undefined);
+
+    const handleDeviceChange = () => {
+      void refreshCameraDevices();
+    };
+    navigator.mediaDevices?.addEventListener?.('devicechange', handleDeviceChange);
 
     return () => {
       isMountedRef.current = false;
+      navigator.mediaDevices?.removeEventListener?.('devicechange', handleDeviceChange);
       void stopCamera();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  function handleSelectCamera(nextId: string) {
+    setSelectedCameraId(nextId);
+    try {
+      if (nextId) {
+        window.localStorage.setItem(PREFERRED_CAMERA_STORAGE_KEY, nextId);
+      } else {
+        window.localStorage.removeItem(PREFERRED_CAMERA_STORAGE_KEY);
+      }
+    } catch {
+      // ignore
+    }
+    void startCamera(nextId || undefined);
+  }
 
   // Control real de linterna / flash
   async function handleToggleTorch() {
@@ -540,12 +636,32 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
     }
   }
 
-  // Cambio rápido de cámara Frontal ↔ Trasera (modo tótem)
+  // Cambio rápido de cámara: si hay varias cámaras conectadas rota entre ellas; si no, alterna trasera ↔ frontal
   async function handleQuickSwitchCamera() {
+    if (cameras.length >= 2) {
+      const videoEl = document.querySelector(
+        `#${SCANNER_ELEMENT_ID} video`
+      ) as HTMLVideoElement | null;
+      const stream = videoEl?.srcObject as MediaStream | null;
+      const currentId =
+        selectedCameraId || stream?.getVideoTracks()?.[0]?.getSettings?.()?.deviceId || '';
+      const currentIdx = cameras.findIndex((c) => c.id === currentId);
+      const nextCam = cameras[(currentIdx + 1) % cameras.length];
+      if (nextCam) {
+        handleSelectCamera(nextCam.id);
+        return;
+      }
+    }
+
     const nextFacing: 'environment' | 'user' =
       facingMode === 'environment' ? 'user' : 'environment';
     setFacingMode(nextFacing);
     setSelectedCameraId('');
+    try {
+      window.localStorage.removeItem(PREFERRED_CAMERA_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
     await startCamera(undefined, nextFacing);
   }
 
@@ -1116,11 +1232,19 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
           <button
             type="button"
             onClick={() => void handleQuickSwitchCamera()}
-            title="Alternar cámara trasera / frontal (modo tótem)"
+            title={
+              cameras.length >= 2
+                ? 'Rotar a la siguiente cámara conectada'
+                : 'Alternar cámara trasera / frontal (modo tótem)'
+            }
             className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-surface px-3 py-1.5 font-bold text-ink hover:bg-brand-soft"
           >
             <SwitchCamera className="h-3.5 w-3.5 text-brand-accent" />
-            {facingMode === 'environment' ? 'Trasera' : 'Frontal'}
+            {cameras.length >= 2
+              ? 'Cambiar cámara'
+              : facingMode === 'environment'
+                ? 'Trasera'
+                : 'Frontal'}
           </button>
 
           <button
@@ -1159,30 +1283,50 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
           </div>
         )}
 
-        {cameras.length > 2 && (
-          <div className="flex items-center gap-2 border-b border-line bg-bg px-4 py-2 text-xs">
-            <label htmlFor="camera-select" className="font-semibold text-muted">
-              Cámara específica:
-            </label>
+        {/* Selector de cámara conectada (webcam integrada, USB externa, iPhone Continuity, trasera/frontal) */}
+        <div className="flex flex-col gap-2 border-b border-line bg-bg px-4 py-2.5 text-xs sm:flex-row sm:items-center">
+          <label
+            htmlFor="camera-select"
+            className="inline-flex shrink-0 items-center gap-1.5 font-bold text-ink"
+          >
+            <Camera className="h-3.5 w-3.5 text-brand-accent" />
+            Cámara conectada
+            {cameras.length > 0 && (
+              <span className="rounded-full bg-brand-soft px-2 py-0.5 text-[10px] font-bold text-brand-accent">
+                {cameras.length}
+              </span>
+            )}
+          </label>
+          <div className="flex flex-1 items-center gap-2">
             <select
               id="camera-select"
               value={selectedCameraId}
-              onChange={(e) => {
-                const nextId = e.target.value;
-                setSelectedCameraId(nextId);
-                void startCamera(nextId || undefined);
-              }}
-              className="flex-1 rounded-lg border border-line bg-surface px-2.5 py-1 text-xs font-medium text-ink"
+              disabled={cameraStarting}
+              onChange={(e) => handleSelectCamera(e.target.value)}
+              className="min-w-0 flex-1 rounded-xl border border-line bg-surface px-3 py-1.5 text-xs font-semibold text-ink focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none disabled:opacity-60"
             >
-              <option value="">Automática ({facingMode === 'environment' ? 'trasera' : 'frontal'})</option>
+              <option value="">
+                Automática ({facingMode === 'environment' ? 'trasera' : 'frontal'}
+                {activeCameraLabel && !selectedCameraId ? ` · ${activeCameraLabel}` : ''})
+              </option>
               {cameras.map((cam) => (
                 <option key={cam.id} value={cam.id}>
                   {cam.label}
                 </option>
               ))}
             </select>
+            <button
+              type="button"
+              disabled={loadingCameras}
+              onClick={() => void refreshCameraDevices()}
+              title="Volver a detectar cámaras conectadas por USB o Bluetooth"
+              className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-line bg-surface px-2.5 py-1.5 font-bold text-muted transition hover:bg-brand-soft hover:text-ink disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loadingCameras ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">Detectar</span>
+            </button>
           </div>
-        )}
+        </div>
 
         {/* Prueba rápida de tonos y vibración */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-bg px-4 py-2 text-xs">
