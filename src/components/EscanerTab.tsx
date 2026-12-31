@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Html5Qrcode } from 'html5-qrcode';
+import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import {
   Camera,
   CameraOff,
@@ -75,8 +75,8 @@ interface ScanHistoryItem {
   result: ScanResponse;
 }
 
-const BURST_COOLDOWN_MS = 1800;
-const NORMAL_COOLDOWN_MS = 2500;
+const BURST_COOLDOWN_MS = 1200;
+const NORMAL_COOLDOWN_MS = 2200;
 const SCANNER_ELEMENT_ID = 'qr-reader-viewport';
 const PREFERRED_CAMERA_STORAGE_KEY = 'acceso_qr_preferred_camera_id';
 
@@ -159,6 +159,7 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
   const [searchingBackup, setSearchingBackup] = useState(false);
 
   // Resultado e historial
+  const [validatingCamera, setValidatingCamera] = useState(false);
   const [lastResult, setLastResult] = useState<ScanResponse | null>(null);
   const [cooldownRemaining, setCooldownRemaining] = useState(0);
   const [activeCooldownMs, setActiveCooldownMs] = useState(BURST_COOLDOWN_MS);
@@ -334,6 +335,9 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
       }
 
       isProcessingRef.current = true;
+      if (fromCamera && isMountedRef.current) {
+        setValidatingCamera(true);
+      }
 
       try {
         const inspectOnly = inspectModeRef.current;
@@ -416,6 +420,9 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
         );
       } finally {
         isProcessingRef.current = false;
+        if (isMountedRef.current) {
+          setValidatingCamera(false);
+        }
       }
     },
     [eventSlug, onScanCompleted, playFeedbackForStatus, triggerCooldown]
@@ -495,14 +502,10 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
 
       await stopCamera();
 
+      // Motor optimizado: SOLO QR_CODE + BarcodeDetector nativo (hardware) + 20 FPS + fotograma completo sin recorte
       const scanConfig = {
-        fps: 12,
-        qrbox: (viewfinderWidth: number, viewfinderHeight: number) => {
-          const minEdge = Math.min(viewfinderWidth, viewfinderHeight);
-          const size = Math.max(180, Math.floor(minEdge * 0.75));
-          return { width: size, height: size };
-        },
-        aspectRatio: 1.0,
+        fps: 20,
+        disableFlip: false,
       };
 
       try {
@@ -511,7 +514,11 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
           throw new Error('Contenedor del escáner no disponible.');
         }
 
-        const html5QrCode = new Html5Qrcode(SCANNER_ELEMENT_ID);
+        const html5QrCode = new Html5Qrcode(SCANNER_ELEMENT_ID, {
+          formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE],
+          useBarCodeDetectorIfSupported: true,
+          verbose: false,
+        });
         scannerRef.current = html5QrCode;
 
         const targetFacing = overrideFacing || facingMode;
@@ -521,11 +528,38 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
           void executeValidation(decodedText, true);
         };
 
+        const hdConstraint = {
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+        };
+
+        const startWithFallback = async (
+          camCfg: string | MediaTrackConstraints
+        ) => {
+          try {
+            await html5QrCode.start(
+              camCfg,
+              {
+                ...scanConfig,
+                videoConstraints:
+                  typeof camCfg === 'string'
+                    ? { deviceId: { exact: camCfg }, ...hdConstraint }
+                    : { ...camCfg, ...hdConstraint },
+              },
+              onDecoded,
+              () => {}
+            );
+          } catch {
+            // Fallback sin resolución HD si la webcam antigua no soporta 720p
+            await html5QrCode.start(camCfg, scanConfig, onDecoded, () => {});
+          }
+        };
+
         try {
           const cameraConfig = explicitId
             ? { deviceId: { exact: explicitId } }
             : { facingMode: targetFacing };
-          await html5QrCode.start(cameraConfig, scanConfig, onDecoded, () => {});
+          await startWithFallback(cameraConfig);
         } catch (firstErr) {
           // Si la cámara USB/guardada ya no está conectada, hacemos fallback automático a facingMode
           if (explicitId) {
@@ -535,7 +569,7 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
               // ignore
             }
             if (isMountedRef.current) setSelectedCameraId('');
-            await html5QrCode.start({ facingMode: targetFacing }, scanConfig, onDecoded, () => {});
+            await startWithFallback({ facingMode: targetFacing });
           } else {
             throw firstErr;
           }
@@ -549,6 +583,16 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
         ) as HTMLVideoElement | null;
         const stream = videoEl?.srcObject as MediaStream | null;
         const activeTrack = stream?.getVideoTracks()?.[0];
+
+        // Activar autoenfoque continuo cuando la cámara lo soporte (mejora mucho lectura en móvil y webcams USB)
+        if (activeTrack?.applyConstraints) {
+          activeTrack
+            .applyConstraints({
+              advanced: [{ focusMode: 'continuous' } as MediaTrackConstraintSet],
+            })
+            .catch(() => {});
+        }
+
         const activeDeviceId = activeTrack?.getSettings?.()?.deviceId || explicitId;
         const matched = detected.find((c) => c.id === activeDeviceId);
 
@@ -1371,6 +1415,15 @@ export const EscanerTab: React.FC<EscanerTabProps> = ({
             id={SCANNER_ELEMENT_ID}
             className="mx-auto min-h-[260px] w-full max-w-md overflow-hidden rounded-xl bg-[#121A2B]"
           />
+
+          {cameraActive && validatingCamera && (
+            <div className="pointer-events-none absolute top-6 left-1/2 -translate-x-1/2">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#003DA5]/95 px-3.5 py-1.5 text-xs font-bold text-white shadow-md">
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                QR detectado · Validando...
+              </span>
+            </div>
+          )}
 
           {!cameraActive && !cameraStarting && (
             <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center p-6 text-center text-[#CBD5E1]">

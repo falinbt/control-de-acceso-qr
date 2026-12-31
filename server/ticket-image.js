@@ -121,10 +121,10 @@ export async function renderFullTicketPng(attendee, eventSettings = {}) {
   const qrPayload = String(attendee.qr_token || '').trim() || codigoUnico;
   const email = String(attendee.email || '').trim();
 
-  // QR con Nivel H (30% corrección de errores) obligatorio para logo incrustado + firma ES256
+  // QR compacto Nivel H con quiet zone estándar (margin: 4) para escaneo instantáneo
   const qrDataUrl = await QRCode.toDataURL(qrPayload, {
     width: 380,
-    margin: 2,
+    margin: 4,
     errorCorrectionLevel: 'H',
     color: {
       dark: '#0B1F44',
@@ -200,11 +200,11 @@ export async function renderFullTicketPng(attendee, eventSettings = {}) {
     `
     : '';
 
-  // Logo centrado dentro del QR (260x260 -> placa blanca 56x56 ≈ 21.5%, logo 44x44 ≈ 17%)
+  // Logo centrado dentro del QR (260x260 -> placa blanca 44x44 ≈ 17%, logo 36x36 ≈ 14%)
   const qrCenterLogoSvg = logoDataUrl
     ? `
-      <rect x="849" y="267" width="56" height="56" rx="11" fill="#FFFFFF" stroke="#DCE4F2" stroke-width="1.5" />
-      <image href="${logoDataUrl}" x="855" y="273" width="44" height="44" preserveAspectRatio="xMidYMid meet" />
+      <rect x="855" y="273" width="44" height="44" rx="8" fill="#FFFFFF" />
+      <image href="${logoDataUrl}" x="859" y="277" width="36" height="36" preserveAspectRatio="xMidYMid meet" />
     `
     : '';
 

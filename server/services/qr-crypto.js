@@ -7,6 +7,36 @@ const P256_ORDER = BigInt('0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b
 let cachedKeyPair = null;
 let cachedLegacyKeyPair = null;
 
+const COMPACT_SIG_ALPHABET = '0123456789ABCDEFGHJKLMNPQRSTVWXYZ'; // 33 chars, todos QR Alphanumeric mayúsculas
+
+function getCompactHmacKey(useLegacy = false) {
+  const seedMaterial = useLegacy
+    ? `${getAppPassword()}::${process.env.TURSO_AUTH_TOKEN?.trim() || 'dev-qr-es256-salt'}`
+    : process.env.SESSION_SECRET?.trim() ||
+      `${getAppPassword()}::${process.env.TURSO_AUTH_TOKEN?.trim() || 'dev-qr-es256-salt'}`;
+  return crypto.createHash('sha256').update(`qr-q2-hmac-v1::${seedMaterial}`).digest();
+}
+
+function computeCompactSig(eventId, cleanCode, useLegacy = false) {
+  const digest = crypto
+    .createHmac('sha256', getCompactHmacKey(useLegacy))
+    .update(`Q2|${Number(eventId)}|${String(cleanCode).toUpperCase()}`)
+    .digest();
+  // 8 caracteres alfanuméricos en mayúsculas (~40.3 bits > 1 billón de combinaciones)
+  let out = '';
+  for (let i = 0; i < 8; i++) {
+    out += COMPACT_SIG_ALPHABET[digest[i] % COMPACT_SIG_ALPHABET.length];
+  }
+  return out;
+}
+
+function timingSafeEqualStr(a, b) {
+  const ab = Buffer.from(String(a), 'utf8');
+  const bb = Buffer.from(String(b), 'utf8');
+  if (ab.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ab, bb);
+}
+
 function deriveP256KeyPairFromSeed(seedMaterial) {
   const hash = crypto
     .createHash('sha256')
@@ -85,20 +115,35 @@ export function getPublicSigningJwk() {
 }
 
 /**
- * Firma una entrada en formato compacto verificable offline con Web Crypto (ES256 / IEEE-P1363):
- *   QR1.<base64url({"e":eventId,"c":"EVT-XXXXXX","v":1})>.<base64url(64B-sig)>
+ * Firma una entrada en formato ULTRA-COMPACTO Q2 (QR Versión 2: 25×25 módulos con Nivel H):
+ * - Códigos estándar EVT-XXXXXX -> Q2:<eventIdBase36>:<XXXXXX>:<8-char-HMAC> (20 chars alfanuméricos MAYÚSCULAS)
+ * - Códigos personalizados       -> Q2F:<eventIdBase36>:<CODIGO>:<8-char-HMAC>
+ * Reduce ~6x el número de puntos respecto a JWT/ECDSA para lectura instantánea en cualquier cámara.
  */
-export function signQrPayload(eventId, codigoUnico, version = 1) {
+export function signQrPayload(eventId, codigoUnico, _version = 2) {
   const cleanCode = String(codigoUnico || '').trim().toUpperCase();
   const numericEventId = Number(eventId);
   if (!cleanCode || !Number.isInteger(numericEventId) || numericEventId <= 0) {
     return cleanCode;
   }
 
+  const eventTag = numericEventId.toString(36).toUpperCase();
+  const sig = computeCompactSig(numericEventId, cleanCode, false);
+
+  const evtMatch = /^EVT-([A-Z0-9]{6})$/.exec(cleanCode);
+  if (evtMatch) {
+    return `Q2:${eventTag}:${evtMatch[1]}:${sig}`;
+  }
+
+  // Solo si el código no contiene ':' usamos Q2F compacto; en otro caso caemos a QR1
+  if (!cleanCode.includes(':')) {
+    return `Q2F:${eventTag}:${cleanCode}:${sig}`;
+  }
+
   const payloadObj = {
     e: numericEventId,
     c: cleanCode,
-    v: Number(version) || 1,
+    v: 1,
   };
   const payloadB64 = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64url');
   const signingInput = `QR1.${payloadB64}`;
@@ -114,10 +159,9 @@ export function signQrPayload(eventId, codigoUnico, version = 1) {
 
 /**
  * Verifica un código leído del escáner:
- * - Si empieza por "QR1.": valida la firma criptográfica ES256 y extrae { eventId, code }.
- *   Si la firma no coincide o el token está manipulado, devuelve { signed: true, valid: false }.
- * - Si es un código corto heredado / introducido manualmente (ej. "EVT-8F3K9A"),
- *   devuelve { signed: false, valid: true, code }.
+ * - Q2:<ev>:<suffix>:<sig> o Q2F:<ev>:<codeFull>:<sig>: firma compacta HMAC-SHA256 (QR básico 25×25).
+ * - QR1.<payload>.<sig>: retrocompatibilidad completa con entradas ES256 ya impresas.
+ * - Código plano manual (ej. "EVT-8F3K9A"): validación directa por código.
  */
 export function parseAndVerifyQrInput(rawInput, expectedEventId = null) {
   const trimmed = String(rawInput ?? '').trim();
@@ -125,11 +169,57 @@ export function parseAndVerifyQrInput(rawInput, expectedEventId = null) {
     return { signed: false, valid: false, code: '', reason: 'EMPTY' };
   }
 
+  const upper = trimmed.toUpperCase();
+
+  // 1) Formato compacto Q2 / Q2F (alta velocidad de lectura)
+  if (upper.startsWith('Q2:') || upper.startsWith('Q2F:')) {
+    const parts = upper.split(':');
+    if (parts.length !== 4 || !parts[1] || !parts[2] || !parts[3]) {
+      return { signed: true, valid: false, code: trimmed, reason: 'MALFORMED_TOKEN' };
+    }
+    const [prefix, eventTag, codePart, providedSig] = parts;
+    const eventId = Number.parseInt(eventTag, 36);
+    if (!Number.isInteger(eventId) || eventId <= 0) {
+      return { signed: true, valid: false, code: trimmed, reason: 'INVALID_PAYLOAD' };
+    }
+    const code = prefix === 'Q2' ? `EVT-${codePart}` : codePart;
+
+    const expectedSig = computeCompactSig(eventId, code, false);
+    let sigOk = timingSafeEqualStr(expectedSig, providedSig);
+    if (!sigOk && process.env.SESSION_SECRET?.trim()) {
+      const legacySig = computeCompactSig(eventId, code, true);
+      sigOk = timingSafeEqualStr(legacySig, providedSig);
+    }
+
+    if (!sigOk) {
+      return { signed: true, valid: false, code: trimmed, reason: 'INVALID_SIGNATURE' };
+    }
+
+    if (expectedEventId !== null && Number(expectedEventId) !== eventId) {
+      return {
+        signed: true,
+        valid: false,
+        code,
+        eventId,
+        version: 2,
+        reason: 'WRONG_EVENT',
+      };
+    }
+
+    return {
+      signed: true,
+      valid: true,
+      code,
+      eventId,
+      version: 2,
+    };
+  }
+
   if (!trimmed.startsWith('QR1.')) {
     return {
       signed: false,
       valid: true,
-      code: trimmed.toUpperCase(),
+      code: upper,
       eventId: expectedEventId !== null ? Number(expectedEventId) : null,
       version: 0,
     };

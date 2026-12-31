@@ -55,7 +55,7 @@ export async function generateBrandedQrDataUrl(
 
   await QRCode.toCanvas(canvas, text, {
     width: size,
-    margin: 2,
+    margin: 4,
     errorCorrectionLevel: 'H',
     color: {
       dark: '#0B1F44',
@@ -74,22 +74,19 @@ export async function generateBrandedQrDataUrl(
   }
 
   if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
-    // Placa blanca <= 22% del tamaño total del QR para mantener lectura instantánea con Nivel H
-    const plateSize = Math.round(size * 0.22);
+    // Placa blanca compacta (17% del QR) para lectura ultrarrápida manteniendo logo visible con Nivel H
+    const plateSize = Math.round(size * 0.17);
     const plateX = Math.round((size - plateSize) / 2);
     const plateY = Math.round((size - plateSize) / 2);
-    const plateRadius = Math.round(plateSize * 0.18);
+    const plateRadius = Math.round(plateSize * 0.16);
 
     ctx.save();
     drawRoundedRect(ctx, plateX, plateY, plateSize, plateSize, plateRadius);
     ctx.fillStyle = '#FFFFFF';
     ctx.fill();
-    ctx.lineWidth = Math.max(2, Math.round(size * 0.005));
-    ctx.strokeStyle = '#DCE4F2';
-    ctx.stroke();
 
-    // Logo ajustado con object-fit: contain dentro del ~18.5% del tamaño total
-    const pad = Math.round(plateSize * 0.12);
+    // Logo ajustado con object-fit: contain dentro del ~14% del tamaño total
+    const pad = Math.round(plateSize * 0.1);
     const maxLogoW = plateSize - pad * 2;
     const maxLogoH = plateSize - pad * 2;
     const ratio = Math.min(maxLogoW / img.naturalWidth, maxLogoH / img.naturalHeight);

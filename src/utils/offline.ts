@@ -227,13 +227,41 @@ export async function verifyQrInputOffline(
   signed: boolean;
   valid: boolean;
   code: string;
+  isCompactQ2?: boolean;
+  normalizedToken?: string;
   reason?: string;
 }> {
   const trimmed = rawInput.trim();
   if (!trimmed) return { signed: false, valid: false, code: '', reason: 'EMPTY' };
 
+  const upper = trimmed.toUpperCase();
+
+  // Formato compacto Q2 / Q2F (QR básico 25×25): verificamos estructura + evento y luego contra el snapshot cifrado
+  if (upper.startsWith('Q2:') || upper.startsWith('Q2F:')) {
+    const parts = upper.split(':');
+    if (parts.length !== 4 || !parts[1] || !parts[2] || !parts[3]) {
+      return { signed: true, valid: false, code: trimmed, reason: 'MALFORMED_TOKEN' };
+    }
+    const [prefix, eventTag, codePart] = parts;
+    const eventId = Number.parseInt(eventTag, 36);
+    if (!Number.isInteger(eventId) || eventId <= 0) {
+      return { signed: true, valid: false, code: trimmed, reason: 'INVALID_PAYLOAD' };
+    }
+    const code = prefix === 'Q2' ? `EVT-${codePart}` : codePart;
+    if (eventId !== Number(expectedEventId)) {
+      return { signed: true, valid: false, code, reason: 'WRONG_EVENT' };
+    }
+    return {
+      signed: true,
+      valid: true,
+      code,
+      isCompactQ2: true,
+      normalizedToken: upper,
+    };
+  }
+
   if (!trimmed.startsWith('QR1.')) {
-    return { signed: false, valid: true, code: trimmed.toUpperCase() };
+    return { signed: false, valid: true, code: upper };
   }
 
   const parts = trimmed.split('.');
@@ -430,6 +458,26 @@ export async function validateScanOffline(
   }
 
   const attendee = bundle.attendees[idx];
+
+  // Si es token compacto Q2/Q2F, comprobar firma exacta contra el token cifrado descargado del servidor
+  if (verification.isCompactQ2) {
+    const expectedToken = String(attendee.qr_token || '').trim().toUpperCase();
+    if (!expectedToken || verification.normalizedToken !== expectedToken) {
+      return {
+        response: {
+          status: 'INVALID_SIGNATURE',
+          reason: 'INVALID_SIGNATURE',
+          signed: true,
+          offline: true,
+          code: verification.code,
+          stats: currentStats,
+        },
+        updatedBundle: bundle,
+        queuedOp: null,
+      };
+    }
+  }
+
   const minutesAgo =
     attendee.entered_at_ts && attendee.entered_at_ts > 0
       ? Math.floor(Math.max(0, nowTs - attendee.entered_at_ts) / 60000)

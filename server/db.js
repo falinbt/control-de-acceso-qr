@@ -725,7 +725,9 @@ function mapAttendeeRow(row) {
   const eventId = Number(row.event_id);
   const codigoUnico = String(row.codigo_unico ?? '');
   const storedToken = String(row.qr_token ?? '').trim();
-  const qrToken = storedToken || (eventId && codigoUnico ? signQrPayload(eventId, codigoUnico) : '');
+  // Emitimos siempre el token compacto Q2 (QR básico 25x25) para lectura ultrarrápida
+  const qrToken =
+    eventId && codigoUnico ? signQrPayload(eventId, codigoUnico, 2) : storedToken;
 
   return {
     id: Number(row.id),
@@ -2550,30 +2552,39 @@ export async function validateAndCheckIn(
 
   if (!parsed.valid) {
     const status = parsed.signed ? 'INVALID_SIGNATURE' : 'NOT_FOUND';
-    await logScanEvent(db, {
-      eventId: eid,
-      codigoUnico: parsed.code || String(rawInput || '').slice(0, 40),
-      clientOpId,
-      action: status === 'INVALID_SIGNATURE' ? 'DENIED_INVALID_SIG' : 'DENIED_NOT_FOUND',
-      offline,
-      deviceId,
-      scannedAtTs: nowTs,
-    });
+    const [, stats] = await Promise.all([
+      logScanEvent(db, {
+        eventId: eid,
+        codigoUnico: parsed.code || String(rawInput || '').slice(0, 40),
+        clientOpId,
+        action: status === 'INVALID_SIGNATURE' ? 'DENIED_INVALID_SIG' : 'DENIED_NOT_FOUND',
+        offline,
+        deviceId,
+        scannedAtTs: nowTs,
+      }),
+      getStats(eid),
+    ]);
     return {
       status,
       reason: parsed.reason,
       signed: parsed.signed,
       code: parsed.code || String(rawInput || '').trim(),
-      stats: await getStats(eid),
+      stats,
     };
   }
 
-  const foundRes = await db.execute({
-    sql: `SELECT ${ATTENDEE_SELECT_COLS}
-          FROM attendees
-          WHERE event_id = ? AND UPPER(TRIM(codigo_unico)) = UPPER(TRIM(?))`,
-    args: [eid, parsed.code],
-  });
+  // Consultamos asistente, lista negra, franjas horarias y estadísticas EN PARALELO (1 solo viaje de red)
+  const [foundRes, blacklistEntries, timeRules, currentStats] = await Promise.all([
+    db.execute({
+      sql: `SELECT ${ATTENDEE_SELECT_COLS}
+            FROM attendees
+            WHERE event_id = ? AND UPPER(TRIM(codigo_unico)) = UPPER(TRIM(?))`,
+      args: [eid, parsed.code],
+    }),
+    listBlacklistEntries({ eventId: eid }),
+    listTimeWindowRules(eid),
+    getStats(eid),
+  ]);
 
   if (foundRes.rows.length === 0) {
     await logScanEvent(db, {
@@ -2589,7 +2600,7 @@ export async function validateAndCheckIn(
       status: 'NOT_FOUND',
       signed: parsed.signed,
       code: parsed.code,
-      stats: await getStats(eid),
+      stats: currentStats,
     };
   }
 
@@ -2613,7 +2624,7 @@ export async function validateAndCheckIn(
       code: attendee.codigo_unico,
       attendee,
       minutes_ago: computeMinutesAgo(attendee.entered_at_ts, nowTs),
-      stats: await getStats(eid),
+      stats: currentStats,
     };
   }
 
@@ -2634,16 +2645,33 @@ export async function validateAndCheckIn(
       signed: parsed.signed,
       code: attendee.codigo_unico,
       attendee,
-      stats: await getStats(eid),
+      stats: currentStats,
     };
   }
 
-  // Verificación contra Lista Negra global y del evento
-  const blMatch = await findBlacklistMatchForEvent(eid, {
-    email: attendee.email,
-    telefono: attendee.telefono,
-    dni: attendee.dni,
-  });
+  // Verificación en memoria contra Lista Negra ya cargada en paralelo
+  let blMatch = null;
+  if (blacklistEntries.length > 0) {
+    const normEmail = normalizeBlacklistValue('email', attendee.email);
+    const normTel = normalizeBlacklistValue('telefono', attendee.telefono);
+    const normDni = normalizeBlacklistValue('dni', attendee.dni);
+    for (const entry of blacklistEntries) {
+      if (
+        (entry.field_type === 'email' && normEmail && entry.normalized_value === normEmail) ||
+        (entry.field_type === 'telefono' && normTel && entry.normalized_value === normTel) ||
+        (entry.field_type === 'dni' && normDni && entry.normalized_value === normDni)
+      ) {
+        blMatch = {
+          id: entry.id,
+          field_type: entry.field_type,
+          value: entry.normalized_value,
+          reason: entry.reason,
+          scope: entry.event_id ? 'event' : 'global',
+        };
+        break;
+      }
+    }
+  }
   if (blMatch) {
     await logScanEvent(db, {
       eventId: eid,
@@ -2661,12 +2689,11 @@ export async function validateAndCheckIn(
       code: attendee.codigo_unico,
       attendee,
       blacklist_match: blMatch,
-      stats: await getStats(eid),
+      stats: currentStats,
     };
   }
 
   // Restricción por franja horaria según modalidad / tipo de entrada
-  const timeRules = await listTimeWindowRules(eid);
   const matchedRule = resolveTimeWindowRuleForAttendee(timeRules, attendee.tipo_entrada);
   if (matchedRule) {
     const twCheck = evaluateTimeWindow(
@@ -2691,7 +2718,7 @@ export async function validateAndCheckIn(
         code: attendee.codigo_unico,
         attendee,
         time_window: twCheck,
-        stats: await getStats(eid),
+        stats: currentStats,
       };
     }
   }
@@ -2721,95 +2748,116 @@ export async function validateAndCheckIn(
         minutes_ago: computeMinutesAgo(attendee.entered_at_ts || attendee.last_scan_ts, nowTs),
         retry_after_seconds: retryAfterSeconds,
         anti_passback_minutes: apMinutes,
-        stats: await getStats(eid),
+        stats: currentStats,
       };
     }
   }
 
   // Ya usada anteriormente (trazabilidad con hora exacta + hace X minutos)
   if (attendee.ha_entrado === 'SÍ') {
-    await db.execute({
-      sql: `UPDATE attendees SET last_scan_ts = ? WHERE id = ?`,
-      args: [nowTs, attendee.id],
-    });
-    await logScanEvent(db, {
-      eventId: eid,
-      attendeeId: attendee.id,
-      codigoUnico: attendee.codigo_unico,
-      clientOpId,
-      action: 'DENIED_DUPLICATE',
-      offline,
-      deviceId,
-      scannedAtTs: nowTs,
-    });
+    await db.batch(
+      [
+        {
+          sql: `UPDATE attendees SET last_scan_ts = ? WHERE id = ?`,
+          args: [nowTs, attendee.id],
+        },
+        {
+          sql: `INSERT OR IGNORE INTO scan_logs (event_id, attendee_id, codigo_unico, client_op_id, action, extra_name, offline, device_id, scanned_at_ts)
+                VALUES (?, ?, ?, ?, 'DENIED_DUPLICATE', '', ?, ?, ?)`,
+          args: [
+            eid,
+            attendee.id,
+            attendee.codigo_unico,
+            clientOpId ? String(clientOpId) : null,
+            offline ? 1 : 0,
+            String(deviceId || ''),
+            nowTs,
+          ],
+        },
+      ],
+      'write'
+    );
     return {
       status: 'ALREADY_USED',
       signed: parsed.signed,
       code: attendee.codigo_unico,
       attendee,
       minutes_ago: computeMinutesAgo(attendee.entered_at_ts, nowTs),
-      stats: await getStats(eid),
+      stats: currentStats,
     };
   }
 
-  // Marcar entrada válida
+  // Marcar entrada válida + registrar log en UN solo batch atómico (1 solo viaje de red)
   const horaEntrada = getCurrentTimeHHMMSS(new Date(nowTs));
-  const updateRes = await db.execute({
-    sql: `UPDATE attendees
-          SET ha_entrado = 'SÍ', hora_entrada = ?, entered_at_ts = ?, last_scan_ts = ?
-          WHERE id = ? AND event_id = ? AND ha_entrado != 'SÍ'`,
-    args: [horaEntrada, nowTs, nowTs, attendee.id, eid],
-  });
+  const batchRes = await db.batch(
+    [
+      {
+        sql: `UPDATE attendees
+              SET ha_entrado = 'SÍ', hora_entrada = ?, entered_at_ts = ?, last_scan_ts = ?
+              WHERE id = ? AND event_id = ? AND ha_entrado != 'SÍ'`,
+        args: [horaEntrada, nowTs, nowTs, attendee.id, eid],
+      },
+      {
+        sql: `INSERT OR IGNORE INTO scan_logs (event_id, attendee_id, codigo_unico, client_op_id, action, extra_name, offline, device_id, scanned_at_ts)
+              VALUES (?, ?, ?, ?, 'ENTRY', '', ?, ?, ?)`,
+        args: [
+          eid,
+          attendee.id,
+          attendee.codigo_unico,
+          clientOpId ? String(clientOpId) : null,
+          offline ? 1 : 0,
+          String(deviceId || ''),
+          nowTs,
+        ],
+      },
+    ],
+    'write'
+  );
 
-  const [latestRes, stats] = await Promise.all([
-    db.execute({
-      sql: `SELECT ${ATTENDEE_SELECT_COLS} FROM attendees WHERE id = ?`,
-      args: [attendee.id],
-    }),
-    getStats(eid),
-  ]);
-
-  const latest = mapAttendeeRow(latestRes.rows[0]);
+  const updateRes = batchRes[0];
 
   if (updateRes.rowsAffected === 0) {
-    await logScanEvent(db, {
-      eventId: eid,
-      attendeeId: latest.id,
-      codigoUnico: latest.codigo_unico,
-      clientOpId,
-      action: 'DENIED_DUPLICATE',
-      offline,
-      deviceId,
-      scannedAtTs: nowTs,
-    });
+    // Condición de carrera: otro escáner acaba de validar exactamente en el mismo milisegundo
+    const [latestRes, freshStats] = await Promise.all([
+      db.execute({
+        sql: `SELECT ${ATTENDEE_SELECT_COLS} FROM attendees WHERE id = ?`,
+        args: [attendee.id],
+      }),
+      getStats(eid),
+    ]);
+    const latest = mapAttendeeRow(latestRes.rows[0]);
     return {
       status: 'ALREADY_USED',
       signed: parsed.signed,
       code: latest.codigo_unico,
       attendee: latest,
       minutes_ago: computeMinutesAgo(latest.entered_at_ts, nowTs),
-      stats,
+      stats: freshStats,
     };
   }
 
-  await logScanEvent(db, {
-    eventId: eid,
-    attendeeId: latest.id,
-    codigoUnico: latest.codigo_unico,
-    clientOpId,
-    action: 'ENTRY',
-    offline,
-    deviceId,
-    scannedAtTs: nowTs,
-  });
+  const updatedAttendee = {
+    ...attendee,
+    ha_entrado: 'SÍ',
+    hora_entrada: horaEntrada,
+    entered_at_ts: nowTs,
+    last_scan_ts: nowTs,
+  };
+
+  const updatedStats = {
+    total: currentStats.total,
+    entered: currentStats.entered + 1,
+    pending: Math.max(0, currentStats.pending - 1),
+    revoked: currentStats.revoked,
+  };
 
   return {
     status: 'ALLOWED',
     signed: parsed.signed,
-    code: latest.codigo_unico,
-    attendee: latest,
+    code: updatedAttendee.codigo_unico,
+    attendee: updatedAttendee,
     minutes_ago: 0,
-    stats,
+    stats: updatedStats,
   };
 }
 
@@ -3864,7 +3912,7 @@ export async function getUserTicketsByEmail(rawEmail, isVerified = true) {
     const isToday = Boolean(resolvedDate && resolvedDate === today);
     const eventId = Number(row.event_id);
     const codigoUnico = String(row.codigo_unico ?? '');
-    const qrToken = String(row.qr_token ?? '').trim() || signQrPayload(eventId, codigoUnico, 1);
+    const qrToken = signQrPayload(eventId, codigoUnico, 2);
     const tipoEntrada = String(row.tipo_entrada ?? '') || 'Familia';
     const matchedTw = resolveTimeWindowRuleForAttendee(rulesByEvent.get(eventId) || [], tipoEntrada);
 
@@ -4000,7 +4048,7 @@ export async function getUserSingleTicket(rawEmail, attendeeId) {
 
   const eventId = Number(row.event_id);
   const codigoUnico = String(row.codigo_unico ?? '');
-  const qrToken = String(row.qr_token ?? '').trim() || signQrPayload(eventId, codigoUnico, 1);
+  const qrToken = signQrPayload(eventId, codigoUnico, 2);
 
   return {
     id: Number(row.id),
