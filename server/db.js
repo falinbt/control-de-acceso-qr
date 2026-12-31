@@ -2390,6 +2390,7 @@ export async function createAttendee(
     tipo_entrada = '',
     etiquetas = [],
     codigo_unico = '',
+    cantidad = 1,
   }
 ) {
   await ensureSchema();
@@ -2403,13 +2404,18 @@ export async function createAttendee(
   const cleanTelefono = String(telefono).trim();
   const cleanTipo = String(tipo_entrada).trim() || 'Familia';
   const cleanTagsJson = JSON.stringify(normalizeTagsArray(etiquetas));
-  let cleanCode = String(codigo_unico).trim();
+  const baseCode = String(codigo_unico).trim();
+  const parsedQty = Number.parseInt(String(cantidad ?? '1'), 10);
+  const qty = Number.isFinite(parsedQty) ? parsedQty : 1;
 
   if (!cleanNombre) {
     throw new Error('El campo Nombre es obligatorio.');
   }
+  if (qty < 1 || qty > 200) {
+    throw new Error('La cantidad de entradas debe estar entre 1 y 200.');
+  }
 
-  // Comprobar lista negra global y del evento antes de emitir entrada
+  // Comprobar lista negra global y del evento antes de emitir entrada(s)
   const blMatch = await findBlacklistMatchForEvent(eid, {
     email: cleanEmail,
     telefono: cleanTelefono,
@@ -2422,29 +2428,35 @@ export async function createAttendee(
     );
   }
 
-  if (cleanCode) {
-    const dup = await db.execute({
-      sql: `SELECT id, nombre, apellidos FROM attendees WHERE event_id = ? AND UPPER(TRIM(codigo_unico)) = UPPER(TRIM(?))`,
-      args: [eid, cleanCode],
-    });
-    if (dup.rows.length > 0) {
-      const existing = dup.rows[0];
-      throw new Error(
-        `Ya existe un asistente en este evento con el código "${cleanCode}" (${existing.nombre} ${existing.apellidos}).`
-      );
+  const existingRes = await db.execute({
+    sql: `SELECT UPPER(TRIM(codigo_unico)) AS code, nombre, apellidos FROM attendees WHERE event_id = ?`,
+    args: [eid],
+  });
+  const usedCodes = new Set(existingRes.rows.map((r) => String(r.code || '')));
+  const existingByUpper = new Map(
+    existingRes.rows.map((r) => [String(r.code || ''), `${r.nombre || ''} ${r.apellidos || ''}`.trim()])
+  );
+
+  const codesToCreate = [];
+  for (let i = 0; i < qty; i++) {
+    let candidate;
+    if (baseCode) {
+      candidate = qty === 1 ? baseCode : `${baseCode}-${i + 1}`;
+      const upper = candidate.toUpperCase();
+      if (usedCodes.has(upper)) {
+        const owner = existingByUpper.get(upper) || 'otro asistente';
+        throw new Error(
+          `Ya existe un asistente en este evento con el código "${candidate}" (${owner}).`
+        );
+      }
+      usedCodes.add(upper);
+    } else {
+      candidate = generateUniqueCode(usedCodes);
     }
-  } else {
-    const existingRes = await db.execute({
-      sql: `SELECT UPPER(codigo_unico) AS code FROM attendees WHERE event_id = ?`,
-      args: [eid],
-    });
-    const usedCodes = new Set(existingRes.rows.map((r) => String(r.code || '')));
-    cleanCode = generateUniqueCode(usedCodes);
+    codesToCreate.push(candidate);
   }
 
-  const qrToken = signQrPayload(eid, cleanCode, 1);
-
-  const insertRes = await db.execute({
+  const statements = codesToCreate.map((code) => ({
     sql: `INSERT INTO attendees (event_id, nombre, apellidos, email, dni, telefono, tipo_entrada, etiquetas, codigo_unico, qr_token, ha_entrado, hora_entrada)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NO', '')`,
     args: [
@@ -2456,22 +2468,31 @@ export async function createAttendee(
       cleanTelefono,
       cleanTipo,
       cleanTagsJson,
-      cleanCode,
-      qrToken,
+      code,
+      signQrPayload(eid, code, 1),
     ],
-  });
+  }));
 
-  const newId = Number(insertRes.lastInsertRowid);
-  const [attendeeRes, stats] = await Promise.all([
+  await db.batch(statements, 'write');
+
+  const placeholders = codesToCreate.map(() => '?').join(', ');
+  const [createdRes, stats] = await Promise.all([
     db.execute({
-      sql: `SELECT ${ATTENDEE_SELECT_COLS} FROM attendees WHERE id = ?`,
-      args: [newId],
+      sql: `SELECT ${ATTENDEE_SELECT_COLS}
+            FROM attendees
+            WHERE event_id = ? AND codigo_unico IN (${placeholders})
+            ORDER BY id ASC`,
+      args: [eid, ...codesToCreate],
     }),
     getStats(eid),
   ]);
 
+  const createdAttendees = createdRes.rows.map(mapAttendeeRow);
+
   return {
-    attendee: mapAttendeeRow(attendeeRes.rows[0]),
+    attendee: createdAttendees[0],
+    attendees: createdAttendees,
+    createdCount: createdAttendees.length,
     stats,
   };
 }

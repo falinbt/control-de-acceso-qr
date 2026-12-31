@@ -636,8 +636,15 @@ export async function createAttendee(
     tipo_entrada: string;
     etiquetas?: string[];
     codigo_unico: string;
+    cantidad?: number;
   }
-): Promise<{ ok: boolean; attendee: Attendee; stats: Stats }> {
+): Promise<{
+  ok: boolean;
+  attendee: Attendee;
+  attendees?: Attendee[];
+  createdCount?: number;
+  stats: Stats;
+}> {
   const res = await fetch(`/api/events/${encodeURIComponent(slug)}/attendees`, {
     method: 'POST',
     credentials: 'same-origin',

@@ -94,6 +94,12 @@ export async function parseExcelBuffer(buffer) {
   const dniCol = columnMap.get('dni') || columnMap.get('documento') || null;
   const telCol = columnMap.get('telefono') || columnMap.get('movil') || null;
   const tagsCol = columnMap.get('etiquetas') || columnMap.get('tags') || null;
+  const qtyCol =
+    columnMap.get('cantidad') ||
+    columnMap.get('entradas') ||
+    columnMap.get('num_entradas') ||
+    columnMap.get('numero_entradas') ||
+    null;
 
   const rows = [];
   for (let rowIndex = 2; rowIndex <= worksheet.rowCount; rowIndex++) {
@@ -112,23 +118,36 @@ export async function parseExcelBuffer(buffer) {
     const dni = dniCol ? cellValueToString(row.getCell(dniCol).value) : '';
     const telefono = telCol ? cellValueToString(row.getCell(telCol).value) : '';
     const etiquetas = tagsCol ? cellValueToString(row.getCell(tagsCol).value) : '';
+    const rawQty = qtyCol ? cellValueToString(row.getCell(qtyCol).value) : '';
+    const parsedQty = Number.parseInt(rawQty, 10);
+    const cantidad =
+      Number.isFinite(parsedQty) && parsedQty >= 1 ? Math.min(200, parsedQty) : 1;
 
     if (!nombre && !apellidos && !email && !tipo_entrada && !codigo_unico) {
       continue;
     }
 
-    rows.push({
-      nombre,
-      apellidos,
-      email,
-      dni,
-      telefono,
-      tipo_entrada,
-      etiquetas,
-      codigo_unico,
-      ha_entrado,
-      hora_entrada,
-    });
+    for (let copyIdx = 0; copyIdx < cantidad; copyIdx++) {
+      const resolvedCode =
+        cantidad === 1
+          ? codigo_unico
+          : codigo_unico
+            ? `${codigo_unico}-${copyIdx + 1}`
+            : '';
+
+      rows.push({
+        nombre,
+        apellidos,
+        email,
+        dni,
+        telefono,
+        tipo_entrada,
+        etiquetas,
+        codigo_unico: resolvedCode,
+        ha_entrado: copyIdx === 0 ? ha_entrado : 'NO',
+        hora_entrada: copyIdx === 0 ? hora_entrada : '',
+      });
+    }
   }
 
   if (rows.length === 0) {
@@ -201,12 +220,40 @@ export async function buildExcelBuffer(attendees) {
 }
 
 export async function buildTemplateBuffer() {
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'Control de Acceso QR';
+  workbook.created = new Date();
+
+  const sheet = workbook.addWorksheet('Asistentes');
+
+  sheet.columns = [
+    { header: 'Nombre', key: 'nombre', width: 20 },
+    { header: 'Apellidos', key: 'apellidos', width: 24 },
+    { header: 'Email', key: 'email', width: 28 },
+    { header: 'Tipo_Entrada', key: 'tipo_entrada', width: 18 },
+    { header: 'Cantidad', key: 'cantidad', width: 12 },
+    { header: 'Codigo_Unico', key: 'codigo_unico', width: 18 },
+    { header: 'Ha_Entrado', key: 'ha_entrado', width: 14 },
+    { header: 'Hora_Entrada', key: 'hora_entrada', width: 16 },
+  ];
+
+  const headerRow = sheet.getRow(1);
+  headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
+  headerRow.fill = {
+    type: 'pattern',
+    pattern: 'solid',
+    fgColor: { argb: 'FF003DA5' },
+  };
+  headerRow.alignment = { vertical: 'middle', horizontal: 'left' };
+  headerRow.height = 24;
+
   const sampleRows = [
     {
       nombre: 'Laura',
       apellidos: 'Martínez Gómez',
       email: 'laura.martinez@ejemplo.es',
       tipo_entrada: 'Familia',
+      cantidad: 3,
       codigo_unico: '',
       ha_entrado: '',
       hora_entrada: '',
@@ -216,6 +263,7 @@ export async function buildTemplateBuffer() {
       apellidos: 'Rodríguez Silva',
       email: 'carlos.rodriguez@ejemplo.es',
       tipo_entrada: 'Personal',
+      cantidad: 1,
       codigo_unico: 'EVT-DEMO01',
       ha_entrado: 'NO',
       hora_entrada: '',
@@ -225,11 +273,21 @@ export async function buildTemplateBuffer() {
       apellidos: 'Fernández López',
       email: 'elena.fernandez@ejemplo.es',
       tipo_entrada: 'VIP',
+      cantidad: 2,
       codigo_unico: '',
       ha_entrado: '',
       hora_entrada: '',
     },
   ];
 
-  return buildExcelBuffer(sampleRows);
+  for (const row of sampleRows) {
+    const added = sheet.addRow(row);
+    added.getCell('cantidad').alignment = { horizontal: 'center' };
+    added.getCell('ha_entrado').alignment = { horizontal: 'center' };
+  }
+
+  sheet.autoFilter = 'A1:H1';
+
+  const arrayBuffer = await workbook.xlsx.writeBuffer();
+  return Buffer.from(arrayBuffer);
 }

@@ -106,6 +106,7 @@ export const GestionTab: React.FC<GestionTabProps> = ({
     telefono: '',
     tipo_entrada: 'Familia',
     codigo_unico: '',
+    cantidad: '1',
   });
   const [addingManual, setAddingManual] = useState(false);
   const [manualFeedback, setManualFeedback] = useState<{
@@ -278,16 +279,32 @@ export const GestionTab: React.FC<GestionTabProps> = ({
       return;
     }
 
+    const parsedQty = Math.max(1, Math.min(200, Number.parseInt(manualForm.cantidad, 10) || 1));
+
     setAddingManual(true);
     setManualFeedback(null);
     try {
       const res = await createAttendee(eventSlug, {
         ...manualForm,
+        cantidad: parsedQty,
         etiquetas: selectedTags,
       });
+      const createdList = res.attendees && res.attendees.length > 0 ? res.attendees : [res.attendee];
+      const count = res.createdCount || createdList.length;
+      const codesPreview =
+        createdList.length <= 6
+          ? createdList.map((a) => a.codigo_unico).join(', ')
+          : `${createdList
+              .slice(0, 5)
+              .map((a) => a.codigo_unico)
+              .join(', ')} y ${createdList.length - 5} más`;
+
       setManualFeedback({
         type: 'success',
-        message: `Asistente añadido con QR firmado (ES256): ${res.attendee.nombre} ${res.attendee.apellidos} (${res.attendee.tipo_entrada} · Código: ${res.attendee.codigo_unico}).`,
+        message:
+          count > 1
+            ? `${count} entradas creadas con QR distintos (ES256) para ${res.attendee.nombre} ${res.attendee.apellidos} (${res.attendee.tipo_entrada}) · Códigos: ${codesPreview}.`
+            : `Asistente añadido con QR firmado (ES256): ${res.attendee.nombre} ${res.attendee.apellidos} (${res.attendee.tipo_entrada} · Código: ${res.attendee.codigo_unico}).`,
       });
       setManualForm({
         nombre: '',
@@ -297,6 +314,7 @@ export const GestionTab: React.FC<GestionTabProps> = ({
         telefono: '',
         tipo_entrada: isCustomTipo ? manualForm.tipo_entrada : manualForm.tipo_entrada || 'Familia',
         codigo_unico: '',
+        cantidad: '1',
       });
       setSelectedTags([]);
       await onDataChanged();
@@ -437,7 +455,12 @@ export const GestionTab: React.FC<GestionTabProps> = ({
               <code className="rounded bg-bg px-1.5 py-0.5 text-xs font-semibold text-ink">
                 Nombre, Apellidos, Email, Tipo_Entrada, Codigo_Unico, Ha_Entrado, Hora_Entrada
               </code>{' '}
-              (opcionales: <code className="rounded bg-bg px-1 py-0.5 text-xs text-ink">DNI, Telefono, Etiquetas</code>).
+              (opcionales:{' '}
+              <code className="rounded bg-bg px-1 py-0.5 text-xs font-semibold text-ink">
+                Cantidad
+              </code>{' '}
+              para generar varias entradas con QR distinto por fila,{' '}
+              <code className="rounded bg-bg px-1 py-0.5 text-xs text-ink">DNI, Telefono, Etiquetas</code>).
             </p>
           </div>
 
@@ -759,12 +782,57 @@ export const GestionTab: React.FC<GestionTabProps> = ({
               )}
             </div>
 
-            <div className="sm:col-span-2">
+            <div>
+              <label
+                htmlFor="manual-cantidad"
+                className="mb-1 block text-xs font-semibold text-muted"
+              >
+                Nº de entradas (QR distintos)
+              </label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  id="manual-cantidad"
+                  type="number"
+                  min={1}
+                  max={200}
+                  value={manualForm.cantidad}
+                  onChange={(e) =>
+                    setManualForm((prev) => ({ ...prev, cantidad: e.target.value }))
+                  }
+                  className="w-20 rounded-xl border border-line bg-bg px-3 py-2.5 text-center font-mono text-sm font-bold text-ink focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
+                />
+                <div className="flex flex-1 items-center gap-1">
+                  {[1, 2, 3, 4, 5].map((n) => {
+                    const active = (Number.parseInt(manualForm.cantidad, 10) || 1) === n;
+                    return (
+                      <button
+                        key={n}
+                        type="button"
+                        onClick={() =>
+                          setManualForm((prev) => ({ ...prev, cantidad: String(n) }))
+                        }
+                        className={`flex-1 rounded-lg border py-2 text-xs font-bold transition ${
+                          active
+                            ? 'border-brand bg-brand text-on-brand'
+                            : 'border-line bg-bg text-muted hover:bg-brand-soft hover:text-ink'
+                        }`}
+                      >
+                        {n}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div>
               <label
                 htmlFor="manual-codigo"
                 className="mb-1 block text-xs font-semibold text-muted"
               >
-                Código Único (opcional — se firmará automáticamente)
+                {(Number.parseInt(manualForm.cantidad, 10) || 1) > 1
+                  ? 'Prefijo de código (opcional: -1, -2...)'
+                  : 'Código Único (opcional — automático)'}
               </label>
               <input
                 id="manual-codigo"
@@ -773,7 +841,11 @@ export const GestionTab: React.FC<GestionTabProps> = ({
                 onChange={(e) =>
                   setManualForm((prev) => ({ ...prev, codigo_unico: e.target.value }))
                 }
-                placeholder="Automático (EVT-...)"
+                placeholder={
+                  (Number.parseInt(manualForm.cantidad, 10) || 1) > 1
+                    ? 'Automáticos (EVT-...)'
+                    : 'Automático (EVT-...)'
+                }
                 className="w-full rounded-xl border border-line bg-bg px-3.5 py-2.5 font-mono text-sm text-ink uppercase placeholder:font-sans placeholder:normal-case placeholder:text-muted/70 focus:border-brand-accent focus:ring-2 focus:ring-brand-accent/25 focus:outline-none"
               />
             </div>
@@ -819,7 +891,11 @@ export const GestionTab: React.FC<GestionTabProps> = ({
               className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-brand px-5 py-2.5 text-sm font-bold text-on-brand transition hover:bg-brand-hover active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
             >
               <UserPlus className="h-4 w-4" />
-              {addingManual ? 'Añadiendo...' : 'Añadir asistente'}
+              {addingManual
+                ? 'Creando...'
+                : (Number.parseInt(manualForm.cantidad, 10) || 1) > 1
+                  ? `Añadir ${Math.min(200, Number.parseInt(manualForm.cantidad, 10) || 1)} entradas`
+                  : 'Añadir asistente'}
             </button>
           </div>
         </form>
