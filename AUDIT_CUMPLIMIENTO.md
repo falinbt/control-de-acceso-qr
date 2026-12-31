@@ -25,7 +25,7 @@
 | Severidad | Hallazgo | Ubicación en código | Riesgo real (RGPD Art. 32) |
 | :--- | :--- | :--- | :--- |
 | **CRÍTICO** | **Registro de usuarios sin verificación de correo electrónico (Suplantación / Acceso a datos ajenos)** | `server/app.js` (`POST /api/user-auth/register`), `server/db.js` (`registerUser`) | Cualquier persona puede introducir el correo electrónico de otro asistente que aún no se haya registrado, elegir una contraseña cualquiera y **entrar inmediatamente a ver su nombre completo, eventos, horarios de acceso y descargar su código QR real** sin demostrar que controla ese correo. |
-| **CRÍTICO** | **Contraseña de administrador débil por defecto (`admin`) y fallback hardcodeado** | `server/auth.js` (`getAppPassword`, líneas 6–9) | Si `APP_PASSWORD` no está definida, el servidor acepta `'admin'`. Actualmente en `.env` y en producción se ha usado `'admin'`. En una web pública, permite acceso total a los datos personales de todos los asistentes y eventos. |
+| **CRÍTICO** | **Contraseña de administrador débil por defecto y fallback hardcodeado** | `server/auth.js` (`getAppPassword`, líneas 6–9) | Si `APP_PASSWORD` no está definida, el servidor aceptaba una clave por defecto débil. En una web pública, debe exigirse siempre una clave propia robusta mediante variables de entorno. |
 | **CRÍTICO** | **Ausencia de Rate Limiting (protección contra fuerza bruta)** | `server/app.js` (`POST /api/auth/login`, `/api/user-auth/login`, `/api/user-auth/register`, `/api/user-auth/check-email`) | No existe límite de intentos fallidos por IP o cuenta. Un atacante puede probar contraseñas de administrador, claves de evento o cuentas de usuario a alta velocidad. |
 | **CRÍTICO** | **Enumeración pública de correos registrados** | `server/app.js` (`POST /api/user-auth/check-email`, líneas 254–269) | Endpoint sin autenticación ni límite de peticiones que responde `{ exists: true/false }`, revelando qué correos tienen cuenta creada en la plataforma. |
 | **IMPORTANTE** | **Secreto de firma de sesión derivado de `APP_PASSWORD` con fallback estático** | `server/auth.js` (`getSigningSecret`, líneas 11–15) | No existe una variable dedicada `SESSION_SECRET`. Si se ejecuta sin `TURSO_AUTH_TOKEN` usa el salt hardcodeado `'control-acceso-qr-local-salt'`. |
@@ -126,7 +126,7 @@
 1. **Cerrar la brecha de suplantación en el registro de usuarios:**
    - Implementar verificación de correo electrónico en el registro (o envío de código/enlace de verificación por Gmail SMTP antes de desbloquear el acceso a las entradas del correo) para impedir que un tercero reclame el email de otro asistente y robe su QR.
 2. **Endurecer autenticación y sesiones:**
-   - Eliminar el fallback inseguro `'admin'` en producción (exigir `APP_PASSWORD` fuerte y `SESSION_SECRET` propio en variables de entorno, manteniendo aviso claro en desarrollo local).
+   - Eliminar el fallback inseguro por defecto en producción (exigir `APP_PASSWORD` fuerte y `SESSION_SECRET` propio en variables de entorno, manteniendo aviso claro en desarrollo local).
    - Añadir **Rate Limiting** en todos los endpoints de login, registro y restablecimiento (`/api/auth/login`, `/api/user-auth/*`).
    - Eliminar/proteger el endpoint de enumeración `POST /api/user-auth/check-email` (sustituirlo por pestañas explícitas *"Iniciar sesión"* / *"Crear cuenta"* sin revelar si un correo existe en respuestas de error).
    - Proteger las contraseñas exclusivas de eventos en reposo (cifrado autenticado AES-256-GCM en `events.access_password` o hash si no se requiere mostrarlas en claro).

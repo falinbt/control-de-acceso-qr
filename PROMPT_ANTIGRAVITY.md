@@ -24,7 +24,7 @@ ANTES de crear archivos o escribir una sola línea de código, DETENTE y hazme o
 5. **Dónde la vas a usar:**
    - Opción 1 *(Recomendada)*: Lista para publicar gratis en internet con **Turso (libSQL)** + **Vercel** (y también ejecutable en local por Wi-Fi con HTTPS).
    - Opción 2: 100 % local en tu ordenador con **SQLite** local sin servicios externos.
-6. **Credenciales iniciales del Administrador principal:** ¿Qué usuario y contraseña iniciales deseas? *(Recomendado: `admin` / `admin`, modificables después desde el panel).*
+6. **Credenciales iniciales del Administrador principal:** ¿Qué usuario y contraseña iniciales deseas configurar (en tus variables de entorno, modificables después desde el panel)?
 7. **Correo de contacto / solicitudes / privacidad:** ¿Qué email quieres mostrar para recibir solicitudes de nuevos organizadores y para los textos legales? *(Ej. tu correo de organización o dejar un marcador editable).*
 
 ### BLOQUE C — Formatos de entrada, escáner y puerta

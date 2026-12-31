@@ -88,7 +88,7 @@ Al abrir la web verás una **única pantalla de acceso** muy sencilla para todo 
   * Quien quiera ser organizador puede pulsar **Solicitar acceso como organizador**, donde se explica cómo pedir cuenta al administrador.
 * **Si olvidaste tu contraseña:** pulsa **¿Has olvidado tu contraseña?** y te explicará paso a paso cómo pedir una nueva al administrador del evento.
 
-> 💡 **Dato útil si acabas de instalar tu propia copia:** la primera vez que entres como Administrador principal, el usuario por defecto es `admin` y la contraseña es `admin` (si no pusiste otros). Puedes cambiarlos en cualquier momento desde dentro.
+> 💡 **Si acabas de instalar tu propia copia:** inicia sesión con el usuario y la contraseña que configuraste al crear tu web (en tus variables de entorno `APP_USERNAME` y `APP_PASSWORD`). Luego podrás cambiarlos en cualquier momento desde el panel de administrador.
 
 ---
 
@@ -265,7 +265,7 @@ Para publicar una web gratis en internet usamos 3 páginas gratuitas muy famosas
 | :--- | :--- |
 | `TURSO_DATABASE_URL` | El primer texto que copiaste de Turso (empieza por `libsql://...`) |
 | `TURSO_AUTH_TOKEN` | El código largo que copiaste de Turso al pulsar *Create Token* |
-| `APP_USERNAME` | El nombre de usuario que quieras para ti (ejemplo: `admin`) |
+| `APP_USERNAME` | El nombre de usuario que quieras elegir para ti (ejemplo: `tu_usuario`) |
 | `APP_PASSWORD` | Una contraseña segura que solo sepas tú (ejemplo: `MiEvento2026!`) |
 | `SESSION_SECRET` | Escribe una frase larga y secreta inventada de al menos 35 letras/números (ejemplo: `mi-frase-super-secreta-para-eventos-2026-xyz987`) |
 
@@ -292,8 +292,8 @@ Dentro de la carpeta descomprimida, crea un archivo de texto llamado exactamente
 ```env
 TURSO_DATABASE_URL="libsql://pega-aqui-tu-direccion-de-turso.turso.io"
 TURSO_AUTH_TOKEN="pega-aqui-tu-llave-larga-de-turso"
-APP_USERNAME="admin"
-APP_PASSWORD="admin"
+APP_USERNAME="elige-tu-usuario"
+APP_PASSWORD="elige-una-contrasena-segura"
 SESSION_SECRET="escribe-aqui-una-frase-larga-inventada-de-35-caracteres-o-mas"
 ```
 
@@ -326,7 +326,7 @@ Al instante verás los enlaces en la pantalla:
 **Sí.** Tanto esta aplicación como los planes gratuitos de GitHub, Turso y Vercel son gratuitos y te dan margen de sobra para miles de entradas y decenas de eventos sin meter tarjeta bancaria.
 
 ### 🔐 ¿Cuál es el usuario y contraseña al entrar por primera vez?
-El que pusiste en `APP_USERNAME` y `APP_PASSWORD` (por defecto `admin` y `admin`). Una vez dentro, puedes cambiarlos cuando quieras desde el botón **Mi acceso** en el panel de administrador.
+El usuario y contraseña que configuraste tú mismo en `APP_USERNAME` y `APP_PASSWORD` al instalar tu copia. Una vez dentro, puedes cambiarlos cuando quieras desde el botón **Mi acceso** en el panel de administrador.
 
 ### 📶 ¿Qué pasa si en el local donde hago el evento no hay cobertura ni Wi-Fi?
 Antes de empezar el evento (cuando todavía tengas Wi-Fi), entra en la pestaña del **Escáner** y pulsa **Descargar para usar sin internet**. Así el móvil guarda la lista protegida en su memoria y podrás seguir escaneando entradas sin internet. Cuando recuperes cobertura, se actualiza todo automáticamente.
